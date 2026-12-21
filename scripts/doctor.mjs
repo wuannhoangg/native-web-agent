@@ -61,6 +61,7 @@ add(
 
 const installedHarnesses = [];
 for (const [label, bin] of [
+  ['copilot', process.env.COPILOT_BIN || 'copilot'],
   ['opencode', process.env.OPENCODE_BIN || 'opencode'],
   ['codex', process.env.CODEX_BIN || 'codex'],
   ['claude', process.env.CLAUDE_BIN || 'claude'],
@@ -79,7 +80,13 @@ add(
   'Coding Harnesses',
   installedHarnesses.length > 0
     ? `Built-in MCP tools + [${installedHarnesses.join(', ')}]`
-    : 'Built-in MCP tools ready (optional: install opencode, codex, claude, or agy for subagent_exec)'
+    : 'Built-in MCP tools ready (optional: install copilot, opencode, codex, claude, or agy for subagent_exec)'
+);
+
+add(
+  'INFO',
+  'Native Web Agent (GLB Multi-Provider)',
+  `OpenCode ready: ${installedHarnesses.includes('opencode') ? 'yes' : 'no'}; Web Proxy: ${process.env.NWA_WEB_PROXY_ENABLED !== '0' ? 'enabled (http://127.0.0.1:8788/v1)' : 'disabled'}`
 );
 
 const extManifest = path.join(REPO_ROOT, 'chrome-extension', 'manifest.json');

@@ -14,6 +14,7 @@ export const SUPPORTED_SUBAGENT_SPECS = Object.freeze([
   'agy-flash',
   'agy-pro',
   'agy-hydrogen',
+  'agy-hydrogen-medium',
   'agy-neon',
   'agy-carbon',
   'agy-argon',
@@ -21,6 +22,7 @@ export const SUPPORTED_SUBAGENT_SPECS = Object.freeze([
   'antigravity',
   'agy',
   'codex',
+  'copilot',
   'opencode',
   'claude',
   'claude-code',
@@ -55,6 +57,14 @@ export function getSwitchyardTierCatalog() {
       role: 'efficient',
       rank: 1,
       model: process.env.AGY_HYDROGEN_MODEL || 'gemini-4-hydrogen-high'
+    },
+    'agy-hydrogen-medium': {
+      tier: 'agy-hydrogen-medium',
+      backend: 'antigravity',
+      family: 'google',
+      role: 'efficient_fallback',
+      rank: 1,
+      model: process.env.AGY_HYDROGEN_MEDIUM_MODEL || 'gemini-4-hydrogen-medium'
     },
     'agy-neon': {
       tier: 'agy-neon',
@@ -95,6 +105,14 @@ export function getSwitchyardTierCatalog() {
       role: 'capable_cross_family',
       rank: 3,
       model: process.env.CODEX_MODEL || null
+    },
+    copilot: {
+      tier: 'copilot',
+      backend: 'copilot',
+      family: 'github-copilot',
+      role: 'primary_cli',
+      rank: 1,
+      model: process.env.COPILOT_MODEL || null
     },
     opencode: {
       tier: 'opencode',
@@ -205,6 +223,35 @@ export function parseCodexQuotaExhaustedSignal(outputText = '') {
   const text = String(outputText || '');
   const matched = /(?:you['’]ve hit your usage limit|hit your usage limit|upgrade to plus to continue using codex|usage limit.*try again at)/i.test(text);
   return { matched, ttlMs: matched ? MAX_QUOTA_RESET_TTL_MS : 0 };
+}
+
+export function parseCopilotQuotaExhaustedSignal(outputText = '') {
+  const text = String(outputText || '');
+  const matched = /(?:rate\s*limit|quota|premium\s+requests?\s+exhausted|usage\s*limit|(?:^|[\s:])429(?:[\s:]|$)|payment\s+required|\bnot\s+authenticated\b)/i.test(text);
+  return {
+    matched,
+    ttlMs: matched ? MAX_QUOTA_RESET_TTL_MS : 0,
+    reason: matched ? 'copilot_usage_limit' : null
+  };
+}
+
+export function parseOpenCodeQuotaExhaustedSignal(outputText = '') {
+  const text = String(outputText || '');
+  const matched = /(?:rate\s*limit|quota|(?:^|[\s:])429(?:[\s:]|$)|insufficient\s+(?:balance|credits?|funds?)|usage\s*limit)/i.test(text);
+  return {
+    matched,
+    ttlMs: matched ? MAX_QUOTA_RESET_TTL_MS : 0,
+    reason: matched ? 'opencode_usage_limit' : null
+  };
+}
+
+export const DEFAULT_QUOTA_FALLBACK_CHAIN = Object.freeze(['copilot', 'opencode', 'agy-hydrogen-medium']);
+
+export function resolveConfiguredFallbackChain() {
+  const configured = String(process.env.NWA_SUBAGENT_FALLBACK_CHAIN || '').trim();
+  if (!configured) return [...DEFAULT_QUOTA_FALLBACK_CHAIN];
+  const chain = configured.split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+  return chain.length > 0 ? chain : [...DEFAULT_QUOTA_FALLBACK_CHAIN];
 }
 
 export function parseAgyUnavailableModelSignal(outputText = '', attemptedModel = null) {

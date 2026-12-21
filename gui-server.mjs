@@ -35,6 +35,9 @@ import {diagnoseHttpFailure} from './src/infra/http-diagnose.mjs';
 import {discoverWorkspaceAudioCatalog, AUDIO_EXTENSIONS} from './src/platform/audio-review-studio.mjs';
 import {runAudacityCliCommand, SOUND_PRESETS} from './audacity-cli.mjs';
 import {handleSwarmSandboxHttp} from './src/mesh/cloud-swarm-sandbox.mjs';
+import {isAllowedWebOrigin, isAllowedExtensionOrWebOrigin, detectWebProviderFromUrl} from './src/bridge/provider-profiles.mjs';
+import {createWebTabBroker} from './src/bridge/web-tab-broker.mjs';
+import {createWebOpenAiProxy} from './src/bridge/web-openai-proxy.mjs';
 import {
   buildHqOverview,
   buildProjectCodenameRegistry,
@@ -75,6 +78,9 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
   const tailscaleBin=process.env.TAILSCALE_BIN||(process.platform==='win32'?path.join(process.env.ProgramFiles??'C:\\Program Files','Tailscale','tailscale.exe'):'tailscale');
   let fleetSloCache={sampledAt:0,refreshing:false,data:{funnel:{allowFunnel:false,state:'checking'},peer:{hostname:'peer',online:false,rttMs:null},phones:{s22:{online:false},note:{online:false}}}};
   let publicFunnelCache={sampledAt:0,result:null};
+  const webProxyEnabled=process.env.NWA_WEB_PROXY_ENABLED!=='0';
+  const webTabBroker=createWebTabBroker();
+  const webOpenAiProxy=createWebOpenAiProxy({broker:webTabBroker});
   const probeLocalJson=(portNum,pathname,timeoutMs=1200)=>new Promise(resolve=>{
     const req=http.get({hostname:'127.0.0.1',port:portNum,path:pathname,timeout:timeoutMs},r=>{
       const ch=[];r.on('data',c=>ch.push(c));
@@ -179,9 +185,51 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if(serveMcpIcon(route,req,res))return;
       res.setHeader('X-Frame-Options','DENY');
       res.setHeader('Content-Security-Policy',"frame-ancestors 'none'");
+      if(webProxyEnabled&&(route==='/v1/models'||route==='/v1/chat/completions'||route==='/v1/messages'||route==='/api/web-proxy/next'||route==='/api/web-proxy/chunk'||route==='/api/web-proxy/complete'||route==='/api/web-proxy/status')){
+        const remoteAddr=req.socket?.remoteAddress||'';
+        if(remoteAddr&&!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remoteAddr))return send(403,{error:'Web proxy is loopback-only'});
+        const reqOrigin=req.headers.origin||'';
+        if(reqOrigin&&!isAllowedExtensionOrWebOrigin(reqOrigin))return send(403,{error:'Origin denied for web proxy'});
+        if(reqOrigin){
+          res.setHeader('Access-Control-Allow-Origin',reqOrigin);
+          res.setHeader('Vary','Origin');
+          res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization, x-api-key, anthropic-version');
+          if(req.method==='OPTIONS'){res.writeHead(204).end();return;}
+        }
+        return await webOpenAiProxy.handleHttpRequest(req,res,url);
+      }
+      if((route==='/api/dom-tool/schema'||route==='/api/dom-tool/execute')&&(req.method==='GET'||req.method==='POST'||req.method==='OPTIONS')){
+        const remoteAddr=req.socket?.remoteAddress||'';
+        if(remoteAddr&&!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remoteAddr))return send(403,{error:'DOM tool loop is loopback-only'});
+        const reqOrigin=req.headers.origin||'';
+        if(reqOrigin==='null'||(reqOrigin&&!isAllowedExtensionOrWebOrigin(reqOrigin)))return send(403,{error:'Origin denied for DOM tool loop'});
+        res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
+        res.setHeader('Vary','Origin');
+        res.setHeader('Access-Control-Allow-Private-Network','true');
+        res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers','Content-Type, X-MCP-Extension');
+        if(req.method==='OPTIONS'){res.writeHead(204).end();return;}
+        if(route==='/api/dom-tool/schema'&&req.method==='GET'){
+          const provider=url.searchParams.get('provider')||'deepseek';
+          if(!bridge.getDomToolSchema)return send(501,{ok:false,error:'DOM tool schema unavailable'});
+          return send(200,await bridge.getDomToolSchema(provider));
+        }
+        if(route==='/api/dom-tool/execute'&&req.method==='POST'){
+          let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>262144)throw Error('Request too large');}
+          const body=cleanProtoObj(raw.trim()?JSON.parse(raw):{});
+          if(!bridge.executeDomToolCall)return send(501,{ok:false,error:'DOM tool execution unavailable'});
+          try{
+            const result=await bridge.executeDomToolCall({provider:body.provider||'deepseek',convId:body.convId||'',tool:body.tool||'',arguments:body.arguments||{}});
+            return send(200,{ok:true,result});
+          }catch(err){
+            return send(400,{ok:false,error:String(err?.message||err)});
+          }
+        }
+      }
       if(route==='/api/autopilot/nudge'&&(req.method==='GET'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
-        const allowedNudgeOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+        const allowedNudgeOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
         if(!allowedNudgeOrigin)return send(403,{error:'Origin denied for autopilot nudge'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');
@@ -205,13 +253,18 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
         const chromeTabId=Number(url.searchParams.get('chromeTabId')||0)||null;
         const chromeWinId=Number(url.searchParams.get('chromeWinId')||0)||null;
         const placement=url.searchParams.get('place')||'';
-        const baseNudge=bridge.getAutopilotNudge?bridge.getAutopilotNudge({sinceMediaId,workspace:wsFilter,omitDataUri,convId,tabId,generating,connectors,tabWs,tabUrl,ownedJobs,account,title,allowWait,allowClicks,chromeTabId,chromeWinId,placement}):{seq:0,requestedAt:0,reason:''};
+        const provider=url.searchParams.get('provider')||detectWebProviderFromUrl(tabUrl)||'';
+        const mode=url.searchParams.get('mode')||'';
+        if(provider&&(tabId||convId)){
+          webTabBroker.registerTabHeartbeat({provider,tabId:tabId||convId,convId,mode,generating,url:tabUrl,title});
+        }
+        const baseNudge=bridge.getAutopilotNudge?bridge.getAutopilotNudge({sinceMediaId,workspace:wsFilter,omitDataUri,convId,tabId,generating,connectors,tabWs,tabUrl,ownedJobs,account,title,allowWait,allowClicks,chromeTabId,chromeWinId,placement,provider,mode}):{seq:0,requestedAt:0,reason:''};
         const hqWindowCommand=popExtensionWindowCommand({tabId,chromeTabId,convId});
         return send(200,hqWindowCommand?{...baseNudge,hqWindowCommand}:baseNudge);
       }
       if(route==='/api/autopilot/schedules/due'&&(req.method==='GET'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
-        const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+        const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
         if(!allowedOrigin)return send(403,{error:'Origin denied for autopilot schedules'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');
@@ -223,7 +276,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if(route==='/api/autopilot/cleanse'&&(req.method==='POST'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
         if(reqOrigin==='null')return send(403,{error:'Null origin denied'});
-        const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+        const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
         if(!allowedOrigin)return send(403,{error:'Origin denied for autopilot cleanse'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');
@@ -237,7 +290,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if(route==='/api/autopilot/schedule-ack'&&(req.method==='POST'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
         if(reqOrigin==='null')return send(403,{error:'Null origin denied'});
-        const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+        const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
         if(!allowedOrigin)return send(403,{error:'Origin denied for autopilot schedule ack'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');
@@ -252,7 +305,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if(route==='/api/autopilot/ack'&&(req.method==='POST'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
         if(reqOrigin==='null')return send(403,{error:'Null origin denied'});
-        const allowedAckOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+        const allowedAckOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
         if(!allowedAckOrigin)return send(403,{error:'Origin denied for autopilot ack'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');
@@ -267,7 +320,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if((route==='/api/autopilot/bind'||route==='/api/autopilot/rebind'||route==='/api/autopilot/steer'||route==='/api/autopilot/undo'||route==='/api/autopilot/timeline')&&(req.method==='GET'||req.method==='POST'||req.method==='OPTIONS')){
         const reqOrigin=req.headers.origin||'';
         const secFetchSite=String(req.headers['sec-fetch-site']||'').toLowerCase();
-        const isTrustedExtOrGemini=reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin);
+        const isTrustedExtOrGemini=isAllowedWebOrigin(reqOrigin)||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin);
         const allowedPillOrigin=reqOrigin!=='null'&&(isTrustedExtOrGemini||(!reqOrigin&&secFetchSite!=='cross-site')||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin));
         if(!allowedPillOrigin)return send(403,{error:'Origin denied'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
@@ -508,7 +561,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       }
       if((req.method==='GET'||req.method==='HEAD'||req.method==='OPTIONS')&&route==='/api/media'){
         const mediaOrigin=req.headers.origin||'';
-        const allowedMediaOrigin=!mediaOrigin||mediaOrigin==='https://gemini.google.com'||mediaOrigin.startsWith('chrome-extension://')||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(mediaOrigin);
+        const allowedMediaOrigin=!mediaOrigin||isAllowedExtensionOrWebOrigin(mediaOrigin);
         if(!allowedMediaOrigin)return send(403,{error:'Origin denied'});
         res.setHeader('Access-Control-Allow-Origin',mediaOrigin||'*');
         res.setHeader('Access-Control-Allow-Methods','GET, HEAD, OPTIONS');
@@ -833,7 +886,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       }
       if((req.method==='POST'||req.method==='OPTIONS')&&(route==='/api/autopilot/open'||route==='/api/autopilot/upload'||route==='/api/autopilot/annotate')){
         const reqOrigin=req.headers.origin||'';
-        const allowedOrigin=reqOrigin!=='null'&&(!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin));
+        const allowedOrigin=reqOrigin!=='null'&&(!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin));
         if(!allowedOrigin)return send(403,{error:'Origin denied'});
         res.setHeader('Access-Control-Allow-Origin',reqOrigin||'*');
         res.setHeader('Vary','Origin');

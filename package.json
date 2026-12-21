@@ -1,10 +1,10 @@
 {
-  "name": "gemini-local-bridge",
-  "version": "0.0.2",
+  "name": "native-web-agent",
+  "version": "1.0.0",
   "private": false,
   "license": "MIT",
   "type": "module",
-  "description": "Gemini Local Bridge (GLB v0.0.2) — Multi-Account Cloud-to-Local MCP Framework with 4-Layer Time-Machine Conversation-Safe Undo, Shared-Workspace Concurrency, In-Page Live Steer Pill, Quick-Tunnel 429 Resilience, and Pluggable Coding Harnesses.",
+  "description": "Native Web Agent (GLB Multi-Provider Hybrid) — Turn Gemini Web (Chat & Task), ChatGPT Web (Developer MCP & DOM Loop), and DeepSeek Web (DOM Loop) quotas into local coding agents with OpenCode/Claude Code Tab-Assisted Proxy, 4-Layer Time-Machine Undo, and Copilot/OpenCode/Gemini subagent fallback.",
   "bin": {
     "glb-hq": "./hq-cli.mjs",
     "mcp-hq": "./hq-cli.mjs"
@@ -16,6 +16,7 @@
     "docker:build": "node scripts/build-sandbox-image.mjs",
     "hq": "node hq-cli.mjs",
     "setup:ides": "node launcher.mjs --setup-ides",
+    "setup:opencode": "node scripts/setup-opencode.mjs",
     "build:ext": "node scripts/build-extension.mjs",
     "autostart:enable": "node scripts/register-autostart.mjs",
     "build:exe": "powershell -Command \"Set-Location cmd/runner; go build -ldflags '-s -w' -o ../../GeminiLocalBridge.exe .; Set-Location ../..\"",

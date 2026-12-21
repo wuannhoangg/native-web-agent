@@ -171,10 +171,10 @@ export function cleanConversationTitle(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
   s = s
-    .replace(/\s*[-–—|]\s*(Google Gemini|Gemini|Google Chrome|Microsoft Edge|Brave).*$/i, '')
-    .replace(/^Gemini\s*[-–—:]\s*/i, '')
+    .replace(/\s*[-–—|]\s*(Google Gemini|Gemini|ChatGPT|DeepSeek|Google Chrome|Microsoft Edge|Brave).*$/i, '')
+    .replace(/^(?:Gemini|ChatGPT|DeepSeek)\s*[-–—:]\s*/i, '')
     .trim();
-  if (!s || /^(gemini|google gemini|new chat|untitled)$/i.test(s)) return '';
+  if (!s || /^(gemini|google gemini|chatgpt|deepseek|new chat|untitled)$/i.test(s)) return '';
   return s.slice(0, 96);
 }
 
@@ -1173,7 +1173,13 @@ export async function buildHqOverview({ bridge, fleetSlo, getUrl, forceRefresh =
     if (ageMs > 30 * 60 * 1000) continue;
     const isFresh = ageMs < 45000;
     const agentId = `tab:${tab.tabId || tab.convId}`;
-    const acct = tab.account || 'Gemini Web Account';
+    const provider = String(tab.provider || 'gemini').toLowerCase();
+    const providerLabel = provider === 'chatgpt' ? 'ChatGPT' : (provider === 'deepseek' ? 'DeepSeek' : 'Gemini');
+    const modeSuffix = tab.mode ? ` (${tab.mode})` : '';
+    const defaultUrl = provider === 'chatgpt'
+      ? 'https://chatgpt.com/'
+      : (provider === 'deepseek' ? 'https://chat.deepseek.com/' : 'https://gemini.google.com/app');
+    const acct = tab.account || `${providerLabel} Web Account`;
     const proj = resolveProjectForActivity({ workspace: tab.workspace, registry });
     const allowIssue = Boolean(tab.allowWait);
     const status = !isFresh ? 'past' : (allowIssue ? 'issue' : (tab.generating ? 'active' : 'idle'));
@@ -1181,9 +1187,11 @@ export async function buildHqOverview({ bridge, fleetSlo, getUrl, forceRefresh =
     const cleanTabTitle = cleanConversationTitle(tab.title);
     upsertAgent(agentId, {
       account: acct,
-      label: cleanTabTitle ? cleanTabTitle.slice(0, 30) : `Gemini Chat ${(tab.convId || tab.tabId || '').slice(0, 8)}`,
+      label: cleanTabTitle ? cleanTabTitle.slice(0, 30) : `${providerLabel}${modeSuffix} ${(tab.convId || tab.tabId || '').slice(0, 8)}`,
       conversationTitle: cleanTabTitle,
-      kind: 'gemini_tab',
+      provider,
+      mode: tab.mode || '',
+      kind: `${provider}_tab`,
       status,
       generating: Boolean(tab.generating && isFresh),
       allowWait: allowIssue,
@@ -1195,7 +1203,7 @@ export async function buildHqOverview({ bridge, fleetSlo, getUrl, forceRefresh =
       chromeWinId: tab.chromeWinId || null,
       convId: tab.convId || null,
       placement: tab.placement || 'main_screen',
-      url: tab.tabUrl || 'https://gemini.google.com/app',
+      url: tab.tabUrl || defaultUrl,
       lastSeenMs: tab.seenAt || nowMs
     }, { isLiveSource: true });
 

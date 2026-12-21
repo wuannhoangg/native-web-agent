@@ -1,0 +1,124 @@
+(function (root, factory) {
+  const adapter = factory(root.__NWA_UTILS__);
+  if (root.__NWA_ADAPTERS__) root.__NWA_ADAPTERS__.register(adapter);
+  if (typeof module !== 'undefined' && module.exports) module.exports = { adapter };
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (utils) {
+  utils = utils || (typeof globalThis !== 'undefined' ? globalThis.__NWA_UTILS__ : null);
+  const thinkingSelectors = ['[data-testid*="thought"]', '[class*="thought" i]', 'details[data-testid*="reason"]'];
+
+  function getConversationId(href) {
+    try {
+      const u = new URL(href || '', typeof location !== 'undefined' ? location.origin : 'https://chatgpt.com');
+      const match = u.pathname.match(/\/g\/[^/]+\/c\/([A-Za-z0-9_-]+)/) || u.pathname.match(/\/c\/([A-Za-z0-9_-]+)/);
+      return match ? match[1] : 'root';
+    } catch (_) { return 'root'; }
+  }
+
+  function detectUiMode(href, doc) {
+    if (doc && typeof doc.querySelector === 'function') {
+      if (doc.querySelector('[data-testid*="connector" i], [data-testid*="tool-card" i], [class*="connector" i], [class*="developer-mode" i], [aria-label*="Developer Mode" i], [data-testid*="mcp" i]')) return 'native_mcp';
+    }
+    return 'dom_loop';
+  }
+
+  function getUserTurns(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    const nodes = doc.querySelectorAll('[data-message-author-role="user"]');
+    return nodes ? Array.from(nodes) : [];
+  }
+
+  function getResponseContainers(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    const nodes = doc.querySelectorAll('[data-message-author-role="assistant"]');
+    if (!nodes) return [];
+    const seen = new Set();
+    return Array.from(nodes).filter((node) => {
+      if (seen.has(node)) return false;
+      seen.add(node);
+      return true;
+    });
+  }
+
+  function getThinkingSelectors() { return thinkingSelectors.slice(); }
+
+  function extractResponse(respEl) {
+    if (utils && typeof utils.stripThinkingNodes === 'function') return utils.stripThinkingNodes(respEl, thinkingSelectors);
+    const text = respEl ? (respEl.textContent || respEl.innerText || '') : '';
+    return { bodyText: text.trim(), reasoningText: '' };
+  }
+
+  function isGenerating(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return false;
+    return !!doc.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]');
+  }
+
+  function findPromptEditor(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    return doc.querySelector('#prompt-textarea') || doc.querySelector('form [contenteditable="true"], form textarea');
+  }
+
+  function getSendButton(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    return doc.querySelector('button[data-testid="send-button"], button[aria-label*="Send prompt" i]');
+  }
+
+  function insertPromptText(editor, text) {
+    return utils && utils.setEditorTextSafe ? utils.setEditorTextSafe(editor, text) : false;
+  }
+
+  function submitComposer(doc, editor) {
+    const button = getSendButton(doc);
+    if (button && typeof button.click === 'function') {
+      button.click();
+      return true;
+    }
+    if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      return true;
+    }
+    return false;
+  }
+
+  function findAllowTarget(doc) {
+    if (!doc) return null;
+    const scopes = typeof doc.querySelectorAll === 'function'
+      ? Array.from(doc.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-testid*="confirmation" i], [data-testid*="approval" i], [class*="tool-confirm" i], [class*="connector" i]'))
+      : [];
+    const candidates = [];
+    for (const scope of scopes) {
+      if (typeof scope.querySelectorAll === 'function') candidates.push(...Array.from(scope.querySelectorAll('button, [role="button"]')));
+    }
+    if (candidates.length === 0 && typeof doc.querySelectorAll === 'function') {
+      candidates.push(...Array.from(doc.querySelectorAll('button, [role="button"]')));
+    }
+    for (const el of candidates) {
+      const text = (el.textContent || el.getAttribute?.('aria-label') || '').trim();
+      if (/^(Confirm|Allow|Always allow|Approve)$/i.test(text) && !/cancel|deny|reject|delete|stop/i.test(text)) {
+        if (scopes.length || el.closest?.('[role="dialog"], [role="alertdialog"], [data-testid*="confirmation" i], [data-testid*="approval" i], [class*="tool-confirm" i], [class*="connector" i]')) return el;
+      }
+    }
+    return null;
+  }
+
+  const adapter = {
+    id: 'chatgpt',
+    label: 'ChatGPT Web',
+    supportsNativeMcp: true,
+    supportsDomToolLoop: true,
+    supportsWebProxy: true,
+    matches(url) { return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)(?:\/|$)/i.test(String(url || '')); },
+    getConversationId,
+    detectUiMode,
+    getUserTurns,
+    getResponseContainers,
+    getThinkingSelectors,
+    extractResponse,
+    isGenerating,
+    findPromptEditor,
+    getSendButton,
+    insertPromptText,
+    submitComposer,
+    findAllowTarget
+  };
+  return adapter;
+});

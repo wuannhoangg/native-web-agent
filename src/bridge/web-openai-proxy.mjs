@@ -1,0 +1,306 @@
+import { buildDomToolSystemPrompt, projectToolsForDeepSeekDom, projectToolsForChatGpt } from './provider-profiles.mjs';
+
+function jsonText(value) {
+  try { return typeof value === 'string' ? value : JSON.stringify(value, null, 2); } catch { return String(value ?? ''); }
+}
+
+function messageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(part => {
+    if (typeof part === 'string') return part;
+    if (part?.text) return part.text;
+    if (part?.type === 'tool_result') return `[tool_result id="${part.tool_use_id || ''}"]${jsonText(part.content)}[/tool_result]`;
+    return '';
+  }).filter(Boolean).join('\n');
+  return content == null ? '' : jsonText(content);
+}
+
+export function extractAnthropicSystemAndMessages(body = {}) {
+  let system = '';
+  if (typeof body.system === 'string') system = body.system;
+  else if (Array.isArray(body.system)) system = body.system.map(part => part?.text || '').filter(Boolean).join('\n');
+
+  const messages = (Array.isArray(body.messages) ? body.messages : []).map(message => {
+    if (Array.isArray(message.content)) {
+      const content = message.content.map(part => {
+        if (part?.type === 'text') return { type: 'text', text: part.text || '' };
+        if (part?.type === 'tool_use') return { type: 'text', text: `[tool_use id="${part.id}" name="${part.name}"]${jsonText(part.input)}[/tool_use]` };
+        if (part?.type === 'tool_result') return { type: 'text', text: `[tool_result id="${part.tool_use_id || ''}"]${jsonText(part.content)}[/tool_result]` };
+        return { type: 'text', text: jsonText(part) };
+      });
+      return { role: message.role, content };
+    }
+    return { role: message.role, content: messageText(message.content) };
+  });
+  return { system, messages };
+}
+
+export function formatOpenAiTurnForWeb(input = {}) {
+  const messages = Array.isArray(input.messages) ? input.messages : [];
+  const tools = Array.isArray(input.tools) ? input.tools : [];
+  const provider = input.provider || 'gemini';
+  const deltaPrompt = typeof input.deltaPrompt === 'string' ? input.deltaPrompt : '';
+  const transcript = deltaPrompt || messages.map(message => {
+    const role = message.role || 'message';
+    return `${role}: ${messageText(message.content)}`;
+  }).join('\n\n');
+
+  if (!tools.length) return transcript;
+  const projected = provider === 'chatgpt' ? projectToolsForChatGpt(tools) : tools;
+  const domTools = provider === 'deepseek' ? projectToolsForDeepSeekDom(projected) : projected;
+  const toolDefinitions = domTools.map(tool => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.inputSchema || tool.parameters || { type: 'object', properties: {} }
+  }));
+  const protocol = provider === 'deepseek'
+    ? buildDomToolSystemPrompt({ provider: 'deepseek', workspace: input.workspace || 'active', tools: domTools })
+    : [
+        'Invoke local tools only with strict fenced JSON blocks:',
+        '```nwa_tool_call',
+        '{"id":"call_1","tool":"tool_name","arguments":{}}',
+        '```',
+        'Tool results arrive as:',
+        '[NWA_TOOL_RESULT id="call_1" tool="tool_name" ok=true]...[/NWA_TOOL_RESULT]'
+      ].join('\n');
+  return `${protocol}\n\nLOCAL_TOOL_SCHEMAS\n${jsonText(toolDefinitions)}\n\nTURN\n${transcript}`;
+}
+
+export function parseWebResponseToToolCalls(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const calls = [];
+  const seen = new Set();
+  const blockPattern = /```(?:nwa_tool_call|nwa_tool_calls)\s*\n([\s\S]*?)```/gi;
+  let match;
+  while ((match = blockPattern.exec(text))) {
+    const block = match[1].trim();
+    const candidates = [];
+    try {
+      const parsed = JSON.parse(block);
+      if (Array.isArray(parsed)) candidates.push(...parsed);
+      else candidates.push(parsed);
+    } catch {
+      for (const line of block.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try { candidates.push(JSON.parse(line)); } catch {}
+      }
+    }
+    for (const candidate of candidates) {
+      const name = candidate?.tool || candidate?.name || candidate?.function?.name;
+      if (!name) continue;
+      let args = candidate?.arguments ?? candidate?.input ?? candidate?.function?.arguments ?? {};
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch { args = {}; }
+      }
+      const id = candidate?.id || `call_${calls.length + 1}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        calls.push({ id: String(id), type: 'function', function: { name: String(name), arguments: JSON.stringify(args ?? {}) } });
+      }
+    }
+  }
+  return calls;
+}
+
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  if (!chunks.length) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw.trim()) return {};
+  return JSON.parse(raw);
+}
+
+function sendJson(res, status, value) {
+  const body = JSON.stringify(value);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Length', Buffer.byteLength(body));
+  res.end(body);
+}
+
+function openAiError(error) {
+  const status = error?.status || 500;
+  return { status, body: { error: { message: error?.message || 'Web provider request failed', type: 'web_proxy_error', code: error?.errorCode || null } } };
+}
+
+export function createWebOpenAiProxy({ broker, logger = console }) {
+  if (!broker) throw new Error('createWebOpenAiProxy requires a broker');
+
+  async function handleHttpRequest(req, res, parsedUrl) {
+    const url = parsedUrl || new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = url.pathname;
+
+    try {
+      if (req.method === 'GET' && pathname === '/v1/models') {
+        return sendJson(res, 200, { object: 'list', data: broker.listAvailableModels() });
+      }
+
+      if (req.method === 'POST' && pathname === '/v1/chat/completions') {
+        const body = await readJson(req);
+        const spec = broker.resolveModelSpec(body.model);
+        let prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active' });
+        if (broker.computeDeltaPrompt) {
+          prompt = broker.computeDeltaPrompt({
+            sessionKey: body.user || 'openai-default',
+            messages: body.messages,
+            tools: body.tools,
+            provider: spec.provider
+          });
+          prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active', deltaPrompt: prompt });
+        }
+
+        let chunks = [];
+        let reasoning = [];
+        if (body.stream) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+        }
+        const result = await broker.enqueueTurn({
+          provider: spec.provider,
+          mode: spec.mode,
+          prompt,
+          sessionKey: body.user || 'openai-default',
+          timeoutMs: body.timeoutMs,
+          onChunk: body.stream ? ({ delta, reasoningDelta }) => {
+            if (delta) {
+              chunks.push(delta);
+              res.write(`data: ${JSON.stringify({ id: `chatcmpl-${Date.now()}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: spec.modelId, choices: [{ index: 0, delta: { content: delta }, finish_reason: null }] })}\n\n`);
+            }
+            if (reasoningDelta) {
+              reasoning.push(reasoningDelta);
+              res.write(`data: ${JSON.stringify({ id: `chatcmpl-${Date.now()}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: spec.modelId, choices: [{ index: 0, delta: { reasoning_content: reasoningDelta }, finish_reason: null }] })}\n\n`);
+            }
+          } : null
+        });
+        const toolCalls = parseWebResponseToToolCalls(result.text);
+        const now = Math.floor(Date.now() / 1000);
+        if (body.stream) {
+          if (toolCalls.length) {
+            res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: { tool_calls: toolCalls.map((call, index) => ({ index, id: call.id, type: 'function', function: call.function })) }, finish_reason: null }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          } else {
+            if (!chunks.length && result.text) res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: { content: result.text }, finish_reason: null }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+          }
+          res.write('data: [DONE]\n\n');
+          return res.end();
+        }
+
+        const response = {
+          id: `chatcmpl-${now}`,
+          object: 'chat.completion',
+          created: now,
+          model: spec.modelId,
+          choices: [{
+            index: 0,
+            message: toolCalls.length
+              ? { role: 'assistant', content: null, tool_calls: toolCalls }
+              : { role: 'assistant', content: result.text || '' },
+            finish_reason: toolCalls.length ? 'tool_calls' : 'stop'
+          }],
+          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+        };
+        if (spec.provider === 'deepseek' && result.reasoningText) response.choices[0].message.reasoning_content = result.reasoningText;
+        return sendJson(res, 200, response);
+      }
+
+      if (req.method === 'POST' && pathname === '/v1/messages') {
+        const body = await readJson(req);
+        const { system, messages } = extractAnthropicSystemAndMessages(body);
+        const modelId = body.model || 'chatgpt-web';
+        const spec = broker.resolveModelSpec(/(?:gemini|chatgpt|deepseek)/i.test(modelId) ? modelId : 'chatgpt-web');
+        let prompt = formatOpenAiTurnForWeb({ messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider, workspace: body.metadata?.workspace || 'active' });
+        if (broker.computeDeltaPrompt) {
+          prompt = broker.computeDeltaPrompt({ sessionKey: body.metadata?.user_id || body.metadata?.session_id || 'anthropic-default', messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider });
+          prompt = formatOpenAiTurnForWeb({ messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider, deltaPrompt: prompt });
+        }
+        const result = await broker.enqueueTurn({ provider: spec.provider, mode: spec.mode, prompt, sessionKey: body.metadata?.user_id || 'anthropic-default' });
+        const toolCalls = parseWebResponseToToolCalls(result.text);
+        const content = [];
+        if (!toolCalls.length) content.push({ type: 'text', text: result.text || '' });
+        else {
+          for (const call of toolCalls) {
+            content.push({ type: 'tool_use', id: call.id, name: call.function.name, input: JSON.parse(call.function.arguments || '{}') });
+          }
+        }
+
+        if (body.stream) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: `msg_${Date.now()}`, type: 'message', role: 'assistant', content: [], model: modelId, stop_reason: null, usage: { input_tokens: 0, output_tokens: 0 } } })}\n\n`);
+          let blockIndex = 0;
+          for (const block of content) {
+            if (block.type === 'text') {
+              res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: blockIndex, content_block: { type: 'text', text: '' } })}\n\n`);
+              res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: blockIndex, delta: { type: 'text_delta', text: block.text } })}\n\n`);
+            } else {
+              res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: blockIndex, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } })}\n\n`);
+              res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: blockIndex, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })}\n\n`);
+            }
+            res.write(`event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: blockIndex })}\n\n`);
+            blockIndex++;
+          }
+          res.write(`event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: toolCalls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 0 } })}\n\n`);
+          res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+          return res.end();
+        }
+        return sendJson(res, 200, {
+          id: `msg_${Date.now()}`,
+          type: 'message',
+          role: 'assistant',
+          model: modelId,
+          content,
+          stop_reason: toolCalls.length ? 'tool_use' : 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 0, output_tokens: 0 }
+        });
+      }
+
+      if (pathname === '/api/web-proxy/next' && req.method === 'GET') {
+        const remote = req.socket?.remoteAddress || '';
+        if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          return sendJson(res, 403, { error: { message: 'Extension endpoints are loopback-only', type: 'forbidden' } });
+        }
+        const provider = url.searchParams.get('provider');
+        const tabId = url.searchParams.get('tabId') || '';
+        const convId = url.searchParams.get('convId') || '';
+        const mode = url.searchParams.get('mode') || '';
+        return sendJson(res, 200, broker.claimNextJob({ provider, tabId, convId, mode }));
+      }
+
+      if (req.method === 'POST' && ['/api/web-proxy/chunk', '/api/web-proxy/complete'].includes(pathname)) {
+        const remote = req.socket?.remoteAddress || '';
+        if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          return sendJson(res, 403, { error: { message: 'Extension endpoints are loopback-only', type: 'forbidden' } });
+        }
+        const body = await readJson(req);
+        if (pathname.endsWith('/chunk')) return sendJson(res, 200, broker.pushJobChunk(body));
+        return sendJson(res, 200, broker.completeJob(body));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/web-proxy/status') {
+        const remote = req.socket?.remoteAddress || '';
+        if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          return sendJson(res, 403, { error: { message: 'Extension endpoints are loopback-only', type: 'forbidden' } });
+        }
+        return sendJson(res, 200, broker.getStatus());
+      }
+
+      sendJson(res, 404, { error: { message: 'Not found', type: 'not_found' } });
+    } catch (error) {
+      logger.error?.('web proxy error', error);
+      if (res.headersSent) {
+        try { res.end(); } catch {}
+        return;
+      }
+      const mapped = openAiError(error);
+      sendJson(res, mapped.status, mapped.body);
+    }
+  }
+
+  return { handleHttpRequest };
+}

@@ -1,0 +1,453 @@
+(function (root, factory) {
+  const api = factory(root.__NWA_UTILS__, root.__NWA_ADAPTERS__);
+  root.__NWA_DOM_LOOP__ = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (utils, registry) {
+  const processedCallKeys = new Set();
+  let adapter = null;
+  let timer = null;
+  let proxyTimer = null;
+  let started = false;
+  let autoExecute = false;
+  let quietMs = 1200;
+  let retryNudges = new Map();
+  let activeProxyJob = null;
+  let badge = null;
+  let statusBanner = null;
+  let tabId = null;
+
+  function currentLocation() {
+    if (typeof location !== 'undefined') return location.href;
+    return 'about:blank';
+  }
+
+  function resolveAdapter() {
+    if (adapter) return adapter;
+    if (registry && typeof registry.resolve === 'function') adapter = registry.resolve(currentLocation());
+    return adapter;
+  }
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve) => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+          chrome.runtime.sendMessage(message, (response) => {
+            if (typeof chrome.runtime.lastError !== 'undefined') resolve(response);
+            else resolve(response);
+          });
+        } else {
+          resolve({ ok: false, error: 'Runtime messaging unavailable' });
+        }
+      } catch (error) {
+        resolve({ ok: false, error: String(error) });
+      }
+    });
+  }
+
+  function latestResponse(doc) {
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter) return null;
+    const responses = currentAdapter.getResponseContainers(doc);
+    return responses && responses.length ? responses[responses.length - 1] : null;
+  }
+
+  function statusText(message) {
+    if (!badge) return;
+    const el = badge.shadowRoot && badge.shadowRoot.querySelector('[data-status]');
+    if (el) el.textContent = message;
+  }
+
+  function ensureBadge() {
+    if (typeof document === 'undefined') return;
+    const id = '__nwa_dom_loop_badge';
+    if (document.getElementById(id)) {
+      badge = document.getElementById(id);
+      return;
+    }
+    try {
+      badge = document.createElement('div');
+      badge.id = id;
+      badge.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;';
+      document.documentElement.appendChild(badge);
+      if (typeof badge.attachShadow === 'function') {
+        const shadow = badge.attachShadow({ mode: 'open' });
+        shadow.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:6px;background:#fff;color:#000;border:2px solid #000;border-radius:8px;padding:8px 10px;font:700 12px system-ui">
+            <div data-status>NWA DOM Loop: running</div>
+            <div style="display:flex;gap:6px">
+              <button data-auto-exec type="button">Auto-Exec: OFF</button>
+              <button data-inject type="button">Inject Tools</button>
+            </div>
+          </div>`;
+        const autoButton = shadow.querySelector('[data-auto-exec]');
+        const injectButton = shadow.querySelector('[data-inject]');
+        if (autoButton) {
+          autoButton.addEventListener('click', () => {
+            setAutoExecute(!autoExecute);
+            autoButton.textContent = `Auto-Exec: ${autoExecute ? 'ON' : 'OFF'}`;
+            statusText(`NWA DOM Loop: auto-exec ${autoExecute ? 'on' : 'off'}`);
+          });
+        }
+        if (injectButton) {
+          injectButton.addEventListener('click', () => {
+            injectToolSystemPrompt().then((res) => statusText(res.ok ? 'NWA DOM Loop: tools injected' : `NWA DOM Loop: ${res.error || 'inject failed'}`)).catch(() => {});
+          });
+        }
+      }
+    } catch (_) { badge = null; }
+  }
+
+  function showHumanBanner(reason) {
+    if (typeof document === 'undefined') return;
+    if (statusBanner) {
+      statusBanner.textContent = `NWA paused: ${reason || 'Resolve the verification or login prompt to continue'}`;
+      return;
+    }
+    try {
+      statusBanner = document.createElement('div');
+      statusBanner.setAttribute('role', 'alert');
+      statusBanner.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;background:#fff;color:#000;border:3px solid #000;padding:12px 16px;font:700 14px system-ui';
+      statusBanner.textContent = `NWA paused: ${reason || 'Resolve the verification or login prompt to continue'}`;
+      document.documentElement.appendChild(statusBanner);
+    } catch (_) {}
+  }
+
+  function clearHumanBanner() {
+    if (!statusBanner) return;
+    if (typeof statusBanner.remove === 'function') statusBanner.remove();
+    statusBanner = null;
+  }
+
+  function renderCard(response, call, status) {
+    if (!response || typeof document === 'undefined') return null;
+    let card = null;
+    try {
+      card = document.createElement('div');
+      card.style.cssText = 'margin:10px 0;padding:10px;background:#000;color:#fff;border:2px solid #fff;border-radius:8px;font:700 12px system-ui';
+      const args = typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments);
+      card.innerHTML = '';
+      const title = document.createElement('div');
+      title.textContent = `Tool: ${call.tool || '(unnamed)'}`;
+      const argsEl = document.createElement('div');
+      argsEl.textContent = `Arguments: ${args.length > 180 ? args.slice(0, 180) + '...' : args}`;
+      const statusEl = document.createElement('div');
+      statusEl.setAttribute('data-nwa-status', '1');
+      statusEl.textContent = `Status: ${status}`;
+      card.appendChild(title);
+      card.appendChild(argsEl);
+      card.appendChild(statusEl);
+      const controls = document.createElement('div');
+      controls.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+      for (const [label, handler] of [
+        ['Approve', async () => {
+          const res = await executeCall(call, card);
+          const envelope = utils.formatToolResultEnvelope([res]);
+          const editor = resolveAdapter()?.findPromptEditor(document);
+          if (editor && envelope) {
+            resolveAdapter().insertPromptText(editor, envelope);
+            resolveAdapter().submitComposer(document, editor);
+          }
+        }],
+        ['Reject', () => { statusEl.textContent = 'Status: Rejected'; }],
+        ['1-Click Undo', () => sendRuntimeMessage({ type: 'NWA_DOM_TOOL_UNDO', payload: { provider: adapter && adapter.id, convId: getConvId(), tool: call.tool } })]
+      ]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.style.cssText = 'background:#fff;color:#000;border:1px solid #000;padding:6px 8px;font-weight:700';
+        button.addEventListener('click', handler);
+        controls.appendChild(button);
+      }
+      card.appendChild(controls);
+      if (typeof response.appendChild === 'function') response.appendChild(card);
+    } catch (_) {}
+    return card;
+  }
+
+  function getConvId() {
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter) return 'root';
+    try { return currentAdapter.getConversationId(currentLocation()) || 'root'; } catch (_) { return 'root'; }
+  }
+
+  async function executeCall(call, card) {
+    const statusEl = card && typeof card.querySelector === 'function' ? card.querySelector('[data-nwa-status]') : null;
+    if (statusEl) statusEl.textContent = 'Status: Running';
+    const response = await sendRuntimeMessage({
+      type: 'NWA_DOM_TOOL_EXEC',
+      payload: { provider: adapter && adapter.id, convId: getConvId(), tool: call.tool, arguments: call.arguments }
+    });
+    if (statusEl) statusEl.textContent = response && response.ok !== false ? 'Status: Done' : 'Status: Error';
+    return {
+      id: call.id,
+      tool: call.tool,
+      ok: response && response.ok !== false,
+      result: response && response.result != null ? response.result : response,
+      error: response && response.error ? String(response.error) : ''
+    };
+  }
+
+  let loopInProgress = false;
+  let lastStableText = '';
+  let stableSince = 0;
+
+  async function runDomLoopOnce(doc) {
+    if (loopInProgress) return;
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter) return;
+    if (typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(doc)) {
+      stableSince = 0;
+      statusText('NWA DOM Loop: waiting for response');
+      return;
+    }
+    const intervention = utils && typeof utils.detectHumanIntervention === 'function'
+      ? utils.detectHumanIntervention(doc)
+      : { required: false, reason: '', code: '' };
+    if (intervention.required) {
+      showHumanBanner(intervention.reason);
+      statusText('NWA DOM Loop: human intervention required');
+      return;
+    }
+    clearHumanBanner();
+    if (autoExecute && typeof currentAdapter.findAllowTarget === 'function') {
+      const allowTarget = currentAdapter.findAllowTarget(doc);
+      if (allowTarget && typeof allowTarget.click === 'function') {
+        allowTarget.click();
+        statusText('NWA DOM Loop: allow-confirmed');
+      }
+    }
+    const response = latestResponse(doc);
+    if (!response) return;
+    let extracted;
+    try { extracted = currentAdapter.extractResponse(response); }
+    catch (_) { extracted = { bodyText: '', reasoningText: '' }; }
+    const bodyText = extracted && extracted.bodyText ? extracted.bodyText : '';
+    if (bodyText !== lastStableText) {
+      lastStableText = bodyText;
+      stableSince = Date.now();
+      return;
+    }
+    if (!stableSince) stableSince = Date.now();
+    if (Date.now() - stableSince < quietMs) return;
+
+    const parsed = utils.parseFencedToolCalls(bodyText);
+    if (parsed.truncated) {
+      const convKey = getConvId();
+      const count = retryNudges.get(convKey) || 0;
+      if (count < 2) {
+        retryNudges.set(convKey, count + 1);
+        const editor = currentAdapter.findPromptEditor(doc);
+        if (editor) {
+          currentAdapter.insertPromptText(editor, 'Please finish the truncated NWA tool-call JSON and return a complete ```nwa_tool_call``` block.');
+          currentAdapter.submitComposer(doc, editor);
+        }
+      }
+      return;
+    }
+    if (!parsed.calls.length) return;
+
+    loopInProgress = true;
+    try {
+      const results = [];
+      for (const call of parsed.calls) {
+        const key = `${getConvId()}|${call.id}|${call.tool}|${JSON.stringify(call.arguments)}`;
+        if (processedCallKeys.has(key)) continue;
+        processedCallKeys.add(key);
+        const card = renderCard(response, call, autoExecute ? 'Running' : 'Pending Approval');
+        if (autoExecute) results.push(await executeCall(call, card));
+        else {
+          // Approved cards execute themselves; collect no result until explicitly approved.
+        }
+      }
+      if (results.length) {
+        const envelope = utils.formatToolResultEnvelope(results);
+        const editor = currentAdapter.findPromptEditor(doc);
+        if (editor && envelope) {
+          currentAdapter.insertPromptText(editor, envelope);
+          currentAdapter.submitComposer(doc, editor);
+        }
+      }
+    } finally {
+      loopInProgress = false;
+    }
+  }
+
+  async function pollProxy() {
+    if (activeProxyJob) return;
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter || typeof document === 'undefined') return;
+    const requested = await sendRuntimeMessage({
+      type: 'NWA_WEB_PROXY_NEXT',
+      provider: currentAdapter.id,
+      tabId,
+      convId: getConvId(),
+      mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop'
+    });
+    const job = requested && requested.job;
+    if (!job) return;
+    activeProxyJob = job;
+    const jobId = job.jobId || job.id;
+    const intervention = utils.detectHumanIntervention(document);
+    if (intervention.required) {
+      showHumanBanner(intervention.reason);
+      await sendRuntimeMessage({
+        type: 'NWA_WEB_PROXY_COMPLETE',
+        humanInterventionRequired: true,
+        jobId,
+        reason: intervention.reason,
+        errorCode: intervention.code,
+        tabId,
+        convId: getConvId(),
+        provider: currentAdapter.id,
+        mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop'
+      });
+      activeProxyJob = null;
+      return;
+    }
+    const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
+      ? currentAdapter.getResponseContainers(document).length
+      : 0;
+    const editor = currentAdapter.findPromptEditor(document);
+    if (!editor) {
+      await sendRuntimeMessage({ type: 'NWA_WEB_PROXY_COMPLETE', humanInterventionRequired: false, jobId, error: 'Prompt editor not found', errorCode: 'prompt_editor_missing', tabId, convId: getConvId(), provider: currentAdapter.id });
+      activeProxyJob = null;
+      return;
+    }
+    currentAdapter.insertPromptText(editor, job.prompt || '');
+    currentAdapter.submitComposer(document, editor);
+    let stableSince = Date.now();
+    let previousText = '';
+    let previousReasoningText = '';
+    const deadline = Date.now() + (job.timeoutMs || 120000);
+    const chunkTimer = setInterval(() => {
+      const response = latestResponse(document);
+      if (!response) return;
+      const extracted = currentAdapter.extractResponse(response);
+      const text = extracted.bodyText || '';
+      const reasoningText = extracted.reasoningText || '';
+      const delta = text.slice(previousText.length);
+      const reasoningDelta = reasoningText.slice(previousReasoningText.length);
+      if (delta || reasoningDelta) {
+        sendRuntimeMessage({
+          type: 'NWA_WEB_PROXY_CHUNK',
+          jobId: jobId,
+          delta,
+          reasoningDelta,
+          text,
+          provider: currentAdapter.id,
+          mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+          tabId
+        });
+      }
+      previousText = text;
+      previousReasoningText = reasoningText;
+    }, 400);
+    try {
+      let intervened = null;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const intervention = utils.detectHumanIntervention(document);
+        if (intervention.required) {
+          intervened = intervention;
+          break;
+        }
+        if (typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document)) {
+          stableSince = Date.now();
+          continue;
+        }
+        const count = currentAdapter.getResponseContainers(document).length;
+        if (count <= beforeCount) continue;
+        const response = latestResponse(document);
+        if (!response) continue;
+        const text = (currentAdapter.extractResponse(response).bodyText || '');
+        if (text !== previousText) {
+          previousText = text;
+          stableSince = Date.now();
+        } else if (Date.now() - stableSince >= quietMs) break;
+      }
+      const finalResponse = latestResponse(document);
+      const extracted = finalResponse ? currentAdapter.extractResponse(finalResponse) : { bodyText: '', reasoningText: '' };
+      await sendRuntimeMessage({
+        type: 'NWA_WEB_PROXY_COMPLETE',
+        jobId: jobId,
+        humanInterventionRequired: !!intervened,
+        reason: intervened ? intervened.reason : '',
+        errorCode: intervened ? intervened.code : '',
+        text: extracted.bodyText || '',
+        bodyText: extracted.bodyText || '',
+        reasoningText: extracted.reasoningText || '',
+        provider: currentAdapter.id,
+        mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+        tabId,
+        convId: getConvId()
+      });
+    } finally {
+      clearInterval(chunkTimer);
+      activeProxyJob = null;
+    }
+  }
+
+  async function injectToolSystemPrompt() {
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter || typeof document === 'undefined') return { ok: false, error: 'Adapter unavailable' };
+    const schemaResponse = await sendRuntimeMessage({ type: 'NWA_DOM_TOOL_SCHEMA', provider: currentAdapter.id });
+    const prompt = (schemaResponse && schemaResponse.prompt)
+      || 'Use these coding tools via fenced JSON blocks with ```nwa_tool_call` and complete JSON objects: workspace_bootstrap, run_command, read_file, write_file, and memory_record. Do not expose tool-call thoughts or execute draft thoughts.';
+    const editor = currentAdapter.findPromptEditor(document);
+    if (!editor) return { ok: false, error: 'Prompt editor not found' };
+    currentAdapter.insertPromptText(editor, prompt);
+    return { ok: true, schema: schemaResponse && schemaResponse.schema, prompt };
+  }
+
+  function start(options) {
+    if (options) {
+      if (typeof options.autoExecute === 'boolean') autoExecute = options.autoExecute;
+      if (Number.isFinite(options.quietMs)) quietMs = Math.max(0, options.quietMs);
+      if (Number.isFinite(options.tabId)) tabId = options.tabId;
+    }
+    if (started) return getState();
+    started = true;
+    ensureBadge();
+    statusText('NWA DOM Loop: running');
+    timer = setInterval(() => {
+      if (typeof document !== 'undefined') runDomLoopOnce(document).catch(() => {});
+    }, 500);
+    proxyTimer = setInterval(() => {
+      pollProxy().catch(() => {});
+    }, 1200);
+    return getState();
+  }
+
+  function stop() {
+    started = false;
+    if (timer) clearInterval(timer);
+    if (proxyTimer) clearInterval(proxyTimer);
+    timer = null;
+    proxyTimer = null;
+    statusText('NWA DOM Loop: stopped');
+    return getState();
+  }
+
+  function getState() {
+    return {
+      started,
+      provider: adapter && adapter.id,
+      autoExecute,
+      quietMs,
+      processedCallKeys: Array.from(processedCallKeys),
+      activeProxyJob: !!activeProxyJob
+    };
+  }
+
+  return {
+    start,
+    stop,
+    getState,
+    injectToolSystemPrompt,
+    setAdapter(value) { adapter = value || null; },
+    setAutoExecute(value) { autoExecute = !!value; },
+    runDomLoopOnce,
+    pollProxy,
+    processedCallKeys
+  };
+});

@@ -1,5 +1,49 @@
+const activeAdapter = globalThis.__NWA_ADAPTERS__?.resolve?.(location.href) || null;
+const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
+
 (function() {
   const EXT_VERSION = '7.7.4';
+  if (ACTIVE_PROVIDER === 'chatgpt' || ACTIVE_PROVIDER === 'deepseek') {
+    const domLoop = globalThis.__NWA_DOM_LOOP__;
+    if (domLoop) {
+      domLoop.setAdapter(activeAdapter);
+      domLoop.start({ autoExecute: false });
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+        if (!msg || msg.target !== 'MCP_POPUP_CONTROL') return false;
+        if (msg.action === 'status') {
+          sendResponse({
+            ok: true,
+            active: domLoop ? domLoop.getState().started : false,
+            autoExecute: domLoop ? domLoop.getState().autoExecute : false,
+            provider: ACTIVE_PROVIDER,
+            mode: activeAdapter?.detectUiMode?.(location.href, document) || 'dom_loop',
+            attachedCards: []
+          });
+        } else if (msg.action === 'pause') {
+          domLoop?.stop();
+          sendResponse({ ok: true, active: false });
+        } else if (msg.action === 'resume') {
+          domLoop?.start({ autoExecute: domLoop?.getState().autoExecute || false });
+          sendResponse({ ok: true, active: true });
+        } else if (msg.action === 'inject_tools') {
+          domLoop?.injectToolSystemPrompt().then(sendResponse).catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+          return true;
+        } else if (msg.action === 'toggle_auto_exec') {
+          const next = !domLoop?.getState().autoExecute;
+          domLoop?.setAutoExecute(next);
+          sendResponse({ ok: true, autoExecute: next });
+        } else if (msg.action === 'purge_memory') {
+          sendResponse({ ok: true, purged: 0 });
+        } else {
+          sendResponse({ ok: false, error: 'Unknown DOM Tool-Loop action' });
+        }
+        return false;
+      });
+    }
+    return;
+  }
   const bootedWithExtRuntime = Boolean(typeof chrome !== 'undefined' && chrome?.runtime?.id);
   if (window._geminiAutoPilot) {
     const existingCtrl = window._geminiAutoPilotController;
@@ -55,6 +99,9 @@
   let startedAt = performance.now();
   let startUrl = location.href;
   function getConversationId(rawHref = location.href) {
+    if (activeAdapter && typeof activeAdapter.getConversationId === 'function') {
+      try { return activeAdapter.getConversationId(rawHref) || 'root'; } catch {}
+    }
     try {
       const u = new URL(rawHref, location.origin);
       const m = u.pathname.match(/^\/(?:u\/\d+\/)?app\/([A-Za-z0-9_-]+)/);
@@ -7029,6 +7076,9 @@
   let mentionLockPromise = null;
 
   async function ensureSingleMcpMention(editor, targetConnector = 'Local MCP') {
+    if (activeAdapter && typeof activeAdapter.requiresQuillMention === 'function' && !activeAdapter.requiresQuillMention(editor)) {
+      return editor;
+    }
     const connectorLabel = canonicalConnectorLabel(targetConnector) || 'Local MCP';
     const isEditableHost = editor && (editor.isContentEditable || editor.hasAttribute?.('contenteditable')) && !editor.matches?.('textarea, input');
     if (!isEditableHost || !editor.classList?.contains('ql-editor') || config.useMcpMention === false) return editor;
@@ -7787,6 +7837,8 @@
 
   async function fetchNudgePayload(signal) {
     const params = [];
+    params.push('provider=gemini');
+    params.push(`mode=${encodeURIComponent(activeAdapter?.detectUiMode?.(location.href, document) || 'chat')}`);
     if (lastHydratedMediaId && lastHydratedMediaId > 0) {
       params.push(`sinceMediaId=${lastHydratedMediaId}`);
       if (!isFixture && !config.hydrateInitialMedia) params.push('omitDataUri=1');
@@ -7842,7 +7894,12 @@
     if (typeof chrome !== 'undefined' && chrome?.runtime?.sendMessage) {
       try {
         const extResult = await new Promise(resolve => {
-          chrome.runtime.sendMessage({ type: 'MCP_POLL_NUDGE', url: queryUrl }, resp => resolve(resp || null));
+          chrome.runtime.sendMessage({
+            type: 'MCP_POLL_NUDGE',
+            url: queryUrl,
+            provider: 'gemini',
+            mode: activeAdapter?.detectUiMode?.(location.href, document) || 'chat'
+          }, resp => resolve(resp || null));
         });
         if (extResult?.ok && extResult.data) return extResult.data;
       } catch {}
@@ -8624,6 +8681,10 @@
     mcpSchedulerGuard: 1
   };
   window._geminiAutoPilotController = controller;
+  if (globalThis.__NWA_DOM_LOOP__) {
+    globalThis.__NWA_DOM_LOOP__.setAdapter(activeAdapter);
+    globalThis.__NWA_DOM_LOOP__.start({ autoExecute: false });
+  }
   window._geminiAutoPilotInterval = setInterval(loop, isFixture ? 1000 : 800);
   function onCrossWorldStop(e) {
     if (e?.detail?.instanceId && e.detail.instanceId !== instanceId) {

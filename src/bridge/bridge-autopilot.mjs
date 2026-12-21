@@ -1,5 +1,6 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
+import { detectWebProviderFromUrl, isSupportedProviderTabUrl } from './provider-profiles.mjs';
 
 export function createBridgeAutopilotSubsystem({
   now,
@@ -86,7 +87,7 @@ export function createBridgeAutopilotSubsystem({
     return { ok: true, claimed: true, nudgeId: item.nudgeId, claimedBy: claimer };
   }
 
-  function getAutopilotNudge({ sinceMediaId = 0, workspace = '', localOnly = false, omitDataUri = false, convId = '', tabId = '', generating = false, connectors = '', tabWs = '', tabUrl = '', ownedJobs = '', account = '', title = '', allowWait = false, allowClicks = 0, chromeTabId = null, chromeWinId = null, placement = '' } = {}) {
+  function getAutopilotNudge({ sinceMediaId = 0, workspace = '', localOnly = false, omitDataUri = false, convId = '', tabId = '', generating = false, connectors = '', tabWs = '', tabUrl = '', ownedJobs = '', account = '', title = '', allowWait = false, allowClicks = 0, chromeTabId = null, chromeWinId = null, placement = '', provider = '', mode = '' } = {}) {
     const serverName = getServerName();
     const activeWorkspace = getActiveWorkspace();
     const workspaces = getWorkspaces();
@@ -100,7 +101,9 @@ export function createBridgeAutopilotSubsystem({
       pruneAutopilotTabs();
       const key = String(cleanTabId || cleanConv).slice(0, 128);
       const prevTab = autopilotTabs.get(key);
-      const cleanTabUrl = (typeof tabUrl === 'string' && /^https:\/\/gemini\.google\.com\//i.test(tabUrl.trim())) ? tabUrl.trim().slice(0, 260) : (prevTab?.tabUrl || '');
+      const cleanTabUrl = (typeof tabUrl === 'string' && isSupportedProviderTabUrl(tabUrl.trim())) ? tabUrl.trim().slice(0, 260) : (prevTab?.tabUrl || '');
+      const cleanProvider = String(provider || '').trim().toLowerCase().slice(0, 24) || detectWebProviderFromUrl(cleanTabUrl) || prevTab?.provider || 'gemini';
+      const cleanMode = String(mode || '').trim().toLowerCase().slice(0, 24) || prevTab?.mode || '';
       const cleanAccount = String(account || '').trim().slice(0, 96) || (prevTab?.account || '');
       const cleanTitle = String(title || '').trim().slice(0, 120) || (prevTab?.title || '');
       const cleanPlacement = String(placement || '').trim().slice(0, 32) || (prevTab?.placement || 'main_screen');
@@ -111,6 +114,8 @@ export function createBridgeAutopilotSubsystem({
         generating: Boolean(generating),
         connectors: cleanConnsStr,
         tabUrl: cleanTabUrl,
+        provider: cleanProvider,
+        mode: cleanMode,
         account: cleanAccount,
         title: cleanTitle,
         allowWait: Boolean(allowWait),

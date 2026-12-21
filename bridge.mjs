@@ -39,6 +39,17 @@ import { dispatchSharedProgress, checkSharedClaimConflicts, recordSharedAutoTouc
 import { ensureAmbientWatcher, consumeAmbientWorkspaceDelta, recordSelfAmbientTouch, getAmbientStatus, closeAllAmbientWatchers } from './src/memory/ambient-delta.mjs';
 import { getBackendCircuitAvailability } from './src/ide/ide-subagents.mjs';
 import {
+  isAllowedWebOrigin,
+  isAllowedExtensionOrWebOrigin,
+  detectCloudClientFamily,
+  isCloudWebFamily,
+  projectToolsForChatGpt,
+  projectToolsForDeepSeekDom,
+  resolveProviderToolAlias,
+  buildProviderInstructions,
+  buildDomToolSystemPrompt
+} from './src/bridge/provider-profiles.mjs';
+import {
   SUPPORTED_SUBAGENT_SPECS,
   getSwitchyardTierCatalog,
   getStageHold,
@@ -493,6 +504,8 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
     const CORE_CLOUD_FAST_TOOLS=new Set(['batch_action','read_files','workspace_bootstrap','harness_skills','dsh_exec','dsh_ptc','subagent_exec','native_job_status','verify_artifact']);
     const CODE_MODE_PROFILE_TOOLS=new Set(['workspace_bootstrap','dsh_ptc','read_file','native_job_status','task_scheduler']);
     const formatProfile=list=>{
+      if(profile==='chatgpt')return projectToolsForChatGpt(list);
+      if(profile==='deepseek_dom')return projectToolsForDeepSeekDom(list);
       if(profile==='freehand')return list.filter(t=>FREEHAND_PROFILE_TOOLS.has(t.name)).map(t=>({...t,description:stripCloudFooter(t.description)}));
       if(profile==='code_mode')return list.filter(t=>CODE_MODE_PROFILE_TOOLS.has(t.name)).map(t=>({...t,description:stripCloudFooter(t.description)}));
       if(profile==='ide')return getEconomizer(root).filterTools(list.map(t=>({...t,description:stripCloudFooter(t.description)})),{includePruned,nowMs});
@@ -3788,7 +3801,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
     }
     const rawReqOrigin=req.headers.origin||'';
     const isSameTunnelStudioPost=rawReqUrl.startsWith('/autopilot/annotate')&&isSameHostHttpsOrigin(rawReqOrigin,req.headers['x-forwarded-host']||req.headers.host);
-    const isTrustedCorsOrigin=!rawReqOrigin||rawReqOrigin==='https://gemini.google.com'||rawReqOrigin.startsWith('chrome-extension://')||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(rawReqOrigin)||(getConfiguredOrigin()&&rawReqOrigin===getConfiguredOrigin())||isSameTunnelStudioPost;
+    const isTrustedCorsOrigin=!rawReqOrigin||isAllowedExtensionOrWebOrigin(rawReqOrigin)||(getConfiguredOrigin()&&rawReqOrigin===getConfiguredOrigin())||isSameTunnelStudioPost;
     res.setHeader('Access-Control-Allow-Origin', !rawReqOrigin ? '*' : (isTrustedCorsOrigin ? rawReqOrigin : 'null'));
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS, HEAD, DELETE');
@@ -4006,7 +4019,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const isPeerHop=req.headers['x-dibridge-media-hop']==='1'&&nudgeAuth.startsWith('Bearer ')&&matchesSecret(nudgeAuth.slice(7));
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']);
-      const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       if(!isPeerHop&&(!isLoopbackSocket||isProxied||!allowedOrigin)){
         res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
         return;
@@ -4027,14 +4040,16 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const tabWs=reqUrl.searchParams.get('tabWs')||wsFilter;
       const tabUrl=reqUrl.searchParams.get('url')||'';
       const ownedJobs=reqUrl.searchParams.get('jobs')||'';
-      res.end(req.method==='HEAD'?'':JSON.stringify(getAutopilotNudge({sinceMediaId,workspace:wsFilter,localOnly:isPeerHop,omitDataUri,convId,tabId,generating,connectors,tabWs,tabUrl,ownedJobs})));
+      const provider=reqUrl.searchParams.get('provider')||'';
+      const mode=reqUrl.searchParams.get('mode')||'';
+      res.end(req.method==='HEAD'?'':JSON.stringify(getAutopilotNudge({sinceMediaId,workspace:wsFilter,localOnly:isPeerHop,omitDataUri,convId,tabId,generating,connectors,tabWs,tabUrl,ownedJobs,provider,mode})));
       return;
     }
     if(pathname==='/autopilot/schedules/due' && (req.method==='GET'||req.method==='OPTIONS')){
       const reqOrigin=req.headers.origin||'';
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']);
-      const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       if(!isLoopbackSocket||isProxied||!allowedOrigin){
         res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
         return;
@@ -4050,7 +4065,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const reqOrigin=req.headers.origin||'';
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']);
-      const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       if(!isLoopbackSocket||isProxied||!allowedOrigin){
         res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
         return;
@@ -4068,7 +4083,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const reqOrigin=req.headers.origin||'';
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']);
-      const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       if(!isLoopbackSocket||isProxied||!allowedOrigin){
         res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
         return;
@@ -4092,7 +4107,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const reqOrigin=req.headers.origin||'';
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']);
-      const allowedOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       if(!isLoopbackSocket||isProxied||!allowedOrigin){
         res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
         return;
@@ -4117,10 +4132,10 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       const isLoopbackSocket=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
       const isProxied=Boolean(req.headers['tailscale-user-login']||req.headers['x-forwarded-for']||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']||req.headers['x-real-ip']||req.headers['cf-connecting-ip']);
       const isDirectLocal=isLoopbackSocket&&!isProxied;
-      const allowedLocalOrigin=!reqOrigin||reqOrigin==='https://gemini.google.com'||/^(?:chrome|moz)-extension:\/\//i.test(reqOrigin)||/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(reqOrigin);
+      const allowedLocalOrigin=!reqOrigin||isAllowedExtensionOrWebOrigin(reqOrigin);
       const sameTunnelOrigin=isSameHostHttpsOrigin(reqOrigin,req.headers['x-forwarded-host']||req.headers.host);
       if(req.method==='OPTIONS'){
-        if(!isDirectLocal&&!sameTunnelOrigin&&reqOrigin!=='https://gemini.google.com'){
+        if(!isDirectLocal&&!sameTunnelOrigin&&!isAllowedWebOrigin(reqOrigin)){
           res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:'Forbidden'}));
           return;
         }
@@ -4187,35 +4202,43 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
       }
     }
     let effectiveSessionId=incomingSessionId;
-    const isGoogleCloudReq=/^Google\b/i.test(reqUa)||(isProxiedReq&&!/^(?:node|curl|python|go-http)/i.test(reqUa));
+    const reqProfileParam=(()=>{try{return new URL(req.url||'/','http://127.0.0.1').searchParams.get('profile')||'';}catch{return '';}})();
+    const clientFamily=detectCloudClientFamily({userAgent:reqUa,origin:rawReqOrigin,profileParam:reqProfileParam});
+    const isGoogleCloudReq=/^Google\b/i.test(reqUa)||(isProxiedReq&&!/^(?:node|curl|python|go-http)/i.test(reqUa))||isCloudWebFamily(clientFamily);
     const createConfiguredMcpServer=async(sessionProfile='cloud',protocolVersion='2025-11-25')=>{
       modules??=Promise.all([sdk('@modelcontextprotocol/sdk','/server/index.js',home),sdk('@modelcontextprotocol/sdk','/server/streamableHttp.js',home),sdk('@modelcontextprotocol/sdk','/types.js',home)]);
       const [{Server},{StreamableHTTPServerTransport},{ListToolsRequestSchema,CallToolRequestSchema,ListResourcesRequestSchema,ReadResourceRequestSchema,ListPromptsRequestSchema,GetPromptRequestSchema}]=await modules;
       if(!memoryBrief)memoryBrief=await memory.buildBrief();
-      const mcp=new Server(buildServerInfo(),{capabilities:{tools:{},resources:{},prompts:{}},instructions:buildAgentInstructions()});
+      const mcp=new Server(buildServerInfo(),{capabilities:{tools:{},resources:{},prompts:{}},instructions:buildProviderInstructions(clientFamily,buildAgentInstructions())});
       mcp.setRequestHandler(ListToolsRequestSchema,async()=>{
         const sessRec=effectiveSessionId?mcpSessions.get(effectiveSessionId):null;
         const urlProfile=(()=>{try{return new URL(req.url||'/','http://127.0.0.1').searchParams.get('profile');}catch{return null;}})();
-        const effectiveCloudProfile=(urlProfile==='code_mode'||sessionProfile==='code_mode')?'code_mode':((urlProfile==='cloud_fast'||sessionProfile==='cloud_fast'||process.env.BRIDGE_CLOUD_FAST==='1')?'cloud_fast':'cloud');
+        const effectiveCloudProfile=(urlProfile==='chatgpt'||sessionProfile==='chatgpt')?'chatgpt'
+          :((urlProfile==='deepseek_dom'||sessionProfile==='deepseek_dom')?'deepseek_dom'
+          :((urlProfile==='code_mode'||sessionProfile==='code_mode')?'code_mode'
+          :((urlProfile==='cloud_fast'||sessionProfile==='cloud_fast'||process.env.BRIDGE_CLOUD_FAST==='1')?'cloud_fast':'cloud')));
         // Stateless per-turn Cloud Gemini handshakes (ua=Google / no persistent Mcp-Session-Id) must NEVER lose
         // tools declared in earlier turns of an ongoing conversation when ToolPruner activates or workspace switches.
         const keepFull=Boolean(sessRec?.hadFullCatalog||sessRec?.statelessCloudTurn||isGoogleCloudReq||(effectiveCloudProfile==='cloud'&&req.headers['x-mcp-allow-pruned']!=='1'));
         const baseTools=sessionProfile==='ide'
           ? await getTools({profile:'ide',includePruned:Boolean(sessRec?.hadFullCatalog)})
-          : (await getTools({profile:effectiveCloudProfile,includePruned:keepFull})).map(t=>({...t,annotations:readAnno}));
+          : ((effectiveCloudProfile==='chatgpt'||effectiveCloudProfile==='deepseek_dom')
+              ? await getTools({profile:effectiveCloudProfile,includePruned:true})
+              : (await getTools({profile:effectiveCloudProfile,includePruned:keepFull})).map(t=>({...t,annotations:readAnno})));
         const schemaProf=effectiveCloudProfile==='code_mode'?'code_mode':sessionProfile;
         return decorateListWithCacheMeta({tools:attachOutputSchemasForV2(baseTools,protocolVersion,schemaProf)},protocolVersion);
       });
       mcp.setRequestHandler(CallToolRequestSchema,async({params},extra)=>{
+        const canonicalToolName=resolveProviderToolAlias(params.name);
         const progressToken=params?._meta?.progressToken??extra?._meta?.progressToken;
         let unsubProgress=null;
         let progressStep=1;
         if(progressToken!==undefined){
-          void mcp.notification({method:'notifications/progress',params:{progressToken,progress:0.1,total:1,message:`Running ${params.name}`}}).catch(()=>{});
+          void mcp.notification({method:'notifications/progress',params:{progressToken,progress:0.1,total:1,message:`Running ${canonicalToolName}`}}).catch(()=>{});
           unsubProgress=subscribeActivity(ev=>{
-            if(ev.tool===params.name&&['tool_running','tool_output'].includes(ev.type)){
+            if(ev.tool===canonicalToolName&&['tool_running','tool_output'].includes(ev.type)){
               progressStep=Math.min(0.9,progressStep*0.85+0.1);
-              void mcp.notification({method:'notifications/progress',params:{progressToken,progress:Number(progressStep.toFixed(2)),total:1,message:String(ev.summary||params.name).slice(0,160)}}).catch(()=>{});
+              void mcp.notification({method:'notifications/progress',params:{progressToken,progress:Number(progressStep.toFixed(2)),total:1,message:String(ev.summary||canonicalToolName).slice(0,160)}}).catch(()=>{});
             }
           });
         }
@@ -4223,7 +4246,7 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
           const sessRec=effectiveSessionId?mcpSessions.get(effectiveSessionId):null;
           const statelessCloudTurn=Boolean(isGoogleCloudReq||(sessionProfile==='cloud'&&(!effectiveSessionId||sessRec?.statelessCloudTurn)));
           const reqParams=(()=>{try{return new URL(req.url||'/','http://127.0.0.1').searchParams;}catch{return new URLSearchParams();}})();
-          const out=await call(params.name,params.arguments,extra.signal,{
+          const out=await call(canonicalToolName,params.arguments,extra.signal,{
             sessionId:effectiveSessionId||'default',
             conversationId:String(req.headers['x-mcp-conversation-id']||reqParams.get('conv')||reqParams.get('chat')||'').trim().slice(0,128),
             account:String(req.headers['x-mcp-account']||reqParams.get('acct')||reqParams.get('account')||'').trim().slice(0,64),
@@ -4236,9 +4259,9 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
             statelessCloudTurn
           });
           if(progressToken!==undefined){
-            void mcp.notification({method:'notifications/progress',params:{progressToken,progress:1,total:1,message:`Completed ${params.name}`}}).catch(()=>{});
+            void mcp.notification({method:'notifications/progress',params:{progressToken,progress:1,total:1,message:`Completed ${canonicalToolName}`}}).catch(()=>{});
           }
-          return attachStructuredOutput(params.name,out,protocolVersion);
+          return attachStructuredOutput(canonicalToolName,out,protocolVersion);
         }catch(e){
           return {...text(e.message),isError:true};
         }finally{
@@ -4590,6 +4613,31 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
     listConversationBindings:(opts={})=>listConversationBindings(registryRoot,opts),
     rebindTunnelSessions:(opts={})=>rebindTunnelSessions(registryRoot,opts),
     enqueueSteerNote:(opts={})=>enqueueSteerNote(registryRoot,opts),
+    getDomToolSchema:async(provider='deepseek')=>{
+      const normalized=String(provider||'deepseek').trim().toLowerCase();
+      const profile=normalized==='chatgpt'?'chatgpt':'deepseek_dom';
+      const projectedTools=await getTools({profile,includePruned:true});
+      return {
+        ok:true,
+        provider:normalized,
+        workspace:activeWorkspace,
+        tools:projectedTools,
+        prompt:buildDomToolSystemPrompt({provider:normalized,workspace:activeWorkspace,tools:projectedTools})
+      };
+    },
+    executeDomToolCall:async({provider='deepseek',convId='',tool='',arguments:toolArgs={}}={})=>{
+      const canonical=resolveProviderToolAlias(String(tool||'').trim());
+      if(!canonical)throw Error('tool is required');
+      const ac=new AbortController();
+      const out=await call(canonical,toolArgs&&typeof toolArgs==='object'?toolArgs:{},ac.signal,{
+        sessionId:`dom-${provider}-${convId||'default'}`,
+        conversationId:String(convId||'').trim().slice(0,128),
+        account:`${provider}-web`,
+        isGoogleCloud:false,
+        statelessCloudTurn:false
+      });
+      return out;
+    },
     getMediaMounts:()=>({...mediaMounts}),
     async addMediaMount({name:mName,path:mPath,label:mLabel=''}={}){const created=await registerReadOnlyMediaMount({registryRoot,existingWorkspaces:workspaces,name:mName,targetPath:mPath,label:mLabel});mediaMounts=await loadMediaMounts(registryRoot);return created;},
     async removeMediaMount(mName){const out=await removeReadOnlyMediaMount({registryRoot,name:mName});mediaMounts=await loadMediaMounts(registryRoot);return out;},

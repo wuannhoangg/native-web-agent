@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Local Bridge Auto-Pilot (GLB)",
-  "version": "7.7.4",
-  "description": "Auto-Pilot background job wakeup, Always-Allow helper, and inline local media studio for Cloud Gemini + Gemini Local Bridge (GLB).",
+  "name": "Native Web Agent — Universal Local Bridge (GLB)",
+  "version": "8.0.0",
+  "description": "Gemini Web Chat and Task Mode, ChatGPT Web Developer MCP and DOM Tool-Loop, and DeepSeek Web DOM Tool-Loop and OpenCode Proxy for the Native Web Agent local bridge.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -21,6 +21,9 @@
   "host_permissions": [
     "<all_urls>",
     "https://gemini.google.com/*",
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://chat.deepseek.com/*",
     "https://*.google.com/*",
     "https://lh3.google.com/*",
     "https://*.googleusercontent.com/*",
@@ -42,9 +45,17 @@
   "content_scripts": [
     {
       "matches": [
-        "https://gemini.google.com/*"
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://chat.deepseek.com/*"
       ],
       "js": [
+        "adapters/base.js",
+        "adapters/gemini.js",
+        "adapters/chatgpt.js",
+        "adapters/deepseek.js",
+        "adapters/dom-tool-loop.js",
         "content.js"
       ],
       "run_at": "document_idle"

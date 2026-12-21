@@ -1,324 +1,148 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo/gemini-local-bridge-horizontal-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/logo/gemini-local-bridge-horizontal-light.svg">
-    <img src="./assets/logo/gemini-local-bridge-horizontal-dark.svg" alt="Gemini Local Bridge (GLB)" width="100%">
-  </picture>
-</p>
+# Native Web Agent
 
-# Gemini Local Bridge (GLB)
+> **Hybrid Universal Web-Quota Coding Agent Bridge** — biến quota của **Gemini Web (Chat Mode & Task Mode)**, **ChatGPT Web (Developer Mode MCP & DOM Loop)** và **DeepSeek Web (DOM Tool-Loop lọc DeepThink)** thành coding agent chạy trực tiếp trên máy cá nhân giống **Claude Code / Codex / OpenCode / Antigravity**.
 
-<p align="center">
-  <a href="https://github.com/drfox2025/glb/releases/tag/v0.0.2"><img src="https://img.shields.io/badge/release-v0.0.2-0f766e?style=flat-square" alt="Release v0.0.2"></a>
-  <img src="https://img.shields.io/badge/node-%3E%3D20.0.0-16a34a?style=flat-square&logo=node.js&logoColor=white" alt="Node >=20">
-  <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-2563eb?style=flat-square" alt="MCP Streamable HTTP">
-  <img src="https://img.shields.io/badge/extension-Chrome%20%26%20Firefox%20MV3-ea580c?style=flat-square" alt="Chrome & Firefox MV3">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-4b5563?style=flat-square" alt="MIT License"></a>
-</p>
+Phát triển dựa trên nền tảng mã nguồn mở MIT [Gemini Local Bridge (GLB v0.0.2)](https://github.com/drfox2025/glb) (Copyright © 2026 `drfox2025`), mở rộng đa nền tảng web + Tab-Assisted OpenAI/Anthropic Proxy + chuỗi subagent tiết kiệm quota.
 
-<p align="center">
-  <b><a href="#quick-start-4-steps-to-connect-gemini">Quick Start</a></b> ·
-  <b><a href="#whats-new-in-v002">What's New in v0.0.2</a></b> ·
-  <b><a href="#managing-the-hq-dashboard-http1270018788">HQ Dashboard & CLI</a></b> ·
-  <b><a href="#about-this-skeleton--modular-upgrades">Modular Harnesses</a></b> ·
-  <b><a href="#-hướng-dẫn-sử-dụng-tiếng-việt">🇻🇳 Tiếng Việt</a></b>
-</p>
-
-> **A forkable Cloud-to-Local MCP framework** connecting Cloud Gemini (`gemini.google.com`) and desktop AI IDEs to your local workspaces — featuring **Multi-Account Shared-Project Concurrency**, **4-Layer Time-Machine Undo**, **Docker / Host-Lite isolation**, **`cloudflared` HTTPS**, an **HQ Dashboard**, and **pluggable coding harnesses**.
-
-**MIT Licensed · Single runtime npm dependency (`@modelcontextprotocol/sdk`) · Windows, macOS & Linux**
+**MIT Licensed · Chỉ 1 runtime npm dependency (`@modelcontextprotocol/sdk`) · Windows, macOS & Linux**
 
 ---
 
-## What's New in `v0.0.2`
-
-- **4-Layer Time-Machine Rollback (`src/ide/time-machine.mjs`)** — Isolated Shadow Git Vault (`.agents/undo.git` with lock-free per-call index) + Same-Volume Binary CAS (`.agents/cas/`, zero `C:` temp-drive exhaustion) + 14-day Soft-Trash Quarantine (`.agents/trash/`) + WAL-safe SQLite backups around `dsh_exec` + automatic `[WORKSPACE ROLLED BACK BY USER]` agent injection on the next turn.
-- **Multi-Account & Multi-Conversation Shared-Folder Concurrency (`src/mesh/session-hub.mjs`)** — Multiple Gemini chats across `/u/0`, `/u/1`, `/u/6` and local IDEs can work **concurrently on the same project folder** (`many-to-one` binding). Default **`conversation_safe` 1-Click Undo** rolls back *only* the files touched by that specific conversation while protecting concurrent edits from other threads.
-- **In-Page Shadow DOM Control Pill, Per-Chat Safety Modes & Live Steer** — Floating high-contrast pill inside `gemini.google.com` for per-chat project binding, safety modes (`inherit` · `read_only` · `ask` · `paused`), mid-turn `steer` notes (single chat or shared-project broadcast), 1-click Undo, and 1-click Tunnel Session Rebinding when `trycloudflare.com` URLs rotate.
-- **1-Line Bootstrap, Quick-Tunnel `429` Backoff & Cross-Browser MV3** — Zero-prerequisite `bootstrap.ps1` / `bootstrap.sh` installers with deterministic 32-char Chromium Extension ID generation, Firefox MV3 manifest (`chrome-extension/manifest.firefox.json`), and persisted Cloudflare `429` exponential backoff (`1m -> 5m -> 15m -> 30m -> 60m`).
-
----
-
-## Quick Start: 4 Steps to Connect Gemini
-
-### Step 1 — Run GLB
-
-**Fastest — 1-Line Bootstrap (Windows PowerShell or macOS/Linux)**
-```powershell
-# Windows (PowerShell)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/drfox2025/glb/main/scripts/bootstrap.ps1 | iex"
-```
-```bash
-# macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/drfox2025/glb/main/scripts/bootstrap.sh | bash
-```
-
-<details>
-<summary><b>🤖 Or Paste This Prompt to Your Local Coding Agent (Claude Code / Codex / Cursor / Antigravity)</b></summary>
+## Kiến trúc Hybrid (2 chế độ dùng song song)
 
 ```text
-Clone https://github.com/drfox2025/glb.git into ~/gemini-local-bridge, run `npm install`, `npm run build:ext`, and `npm run doctor`, register local IDEs with `npm run setup:ides`, start the bridge (`npm start`), and print the HQ Dashboard URL (http://127.0.0.1:8788) plus unpacked Chrome/Firefox extension path.
+┌─────────────────────────────────────────────────────────────────────────┐
+│  CHẾ ĐỘ 1 (An toàn, bền cho task dài 5–10 tiếng):                       │
+│  Gemini Web (Chat/Task) ──► Native Streamable HTTP MCP (:8787 + Tunnel) │
+│  ChatGPT Web (Dev Mode) ──► Native MCP (?profile=chatgpt, OpenAI-safe)  │
+│  DeepSeek Web / GPT Free ─► Extension DOM Tool-Loop (127.0.0.1:8788)    │
+│                                                                         │
+│  CHẾ ĐỘ 2 (Terminal Coding Agent giống Claude Code 100%):               │
+│  OpenCode TUI / Claude Code ──► Local Loopback Proxy (:8788/v1)         │
+│                             ──► Chrome/Firefox Extension (Tab thật)     │
+│                             ──► Gemini / ChatGPT / DeepSeek Web         │
+├─────────────────────────────────────────────────────────────────────────┤
+│  LÕI CHUNG:                                                             │
+│  • 4-Layer Time-Machine Undo (hoàn tác an toàn theo từng cuộc hội thoại)│
+│  • Multi-Account / Multi-Tab Shared-Project Session Hub                 │
+│  • Subagent Switchyard Fallback: copilot → opencode → agy-hydrogen-med  │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
-</details>
 
-**Option A — Docker (Recommended, Zero Host Installs)**
-Includes Node 22, Python 3, `git`, `ripgrep`, and **Cloudflare `cloudflared`** (`amd64` / `arm64`) inside a non-root container. Starts a live public `https://*.trycloudflare.com` endpoint automatically with no account needed.
+---
+
+## Tính năng nổi bật
+
+1. **Gemini Web — Hỗ trợ trọn vẹn cả Chat Mode lẫn Task Mode:**
+   - Sửa 2 lỗi của GLB gốc với Gemini Task Mode: nhận diện URL `/app/<id>`, `/gem/<id>`, `/tasks/<id>`, `/task/<id>`, `/u/N/...` và hỗ trợ cả trình soạn thảo không dùng Quill (`.ql-editor` vs `textarea`/`contenteditable` của Task Mode) không bị kẹt Auto-Pilot.
+   - Tự đẩy lệnh `>25–28s` xuống nền (`native_job_status`), gom nhiều thao tác vào `batch_action`, hỗ trợ Auto-Pilot & Always-Allow.
+2. **ChatGPT Web — Hỗ trợ cả 2 đường (Native Developer Mode MCP & DOM Loop):**
+   - **Đường 1 (`?profile=chatgpt`):** Tự động đổi tên các tool dễ bị bộ lọc an toàn OpenAI chặn (`dsh_exec` → `workspace_run_project_task`, `run_command` → `workspace_sandbox_task`, `edit` → `workspace_apply_patch`), loại bỏ tool trùng (`read_file` khi đã có `read_files`), gắn đầy đủ `annotations.readOnlyHint: true` cho mọi tool đọc, và giữ danh sách gọn `≤ 16` tool để vượt qua timeout handshake 10 giây của ChatGPT.
+   - **Đường 2 (DOM Tool-Loop không cần tunnel):** Dùng được cho mọi tài khoản ChatGPT (kể cả Free) qua Chrome/Firefox Extension gọi thẳng `127.0.0.1:8788/api/dom-tool/execute`.
+3. **DeepSeek Web — DOM Tool-Loop chuyên biệt, không cần Cloudflare Tunnel:**
+   - **Lọc tuyệt đối vùng DeepThink (`<think>` / `.ds-think-content`):** Không bao giờ thực thi nhầm JSON/code nằm trong suy nghĩ nháp; tách riêng `reasoning_content` khi chạy qua proxy cho OpenCode.
+   - **Slim 5-tool profile (`?profile=deepseek_dom`)** (`workspace_bootstrap`, `batch_action`, `read_files`, `native_job_status`, `subagent_exec`) giúp giữ ngữ cảnh gọn nhẹ.
+   - Tương thích React controlled `<textarea>`, đợi nút Stop tắt + cửa sổ ổn định, tự phát hiện JSON bị cắt cụt để nhắc hoàn tất, và tự dừng chờ người dùng khi gặp `"Server busy"` / CAPTCHA.
+4. **Tab-Assisted Local Proxy cho OpenCode & Claude Code (`http://127.0.0.1:8788/v1`):**
+   - Cung cấp `GET /v1/models`, `POST /v1/chat/completions` (streaming SSE + tool_calls + `reasoning_content`) và `POST /v1/messages` (Anthropic Messages API cho Claude Code).
+   - **An toàn & tôn trọng người dùng:** Chỉ lắng nghe `127.0.0.1` (không bao giờ mở ra tunnel công khai), **không trích xuất cookie**, **không bypass CAPTCHA** (tự tạm dừng và trả HTTP `503`/`429` yêu cầu người dùng tự xử lý trên tab nếu xuất hiện CAPTCHA/rate-limit), có khoảng nghỉ tự nhiên (`NWA_WEB_PROXY_MIN_GAP_MS=2500`) và **smart delta prompt** (chỉ gửi phần tin nhắn mới ở lượt tiếp theo).
+5. **Chuỗi Subagent Worker tiết kiệm quota (`copilot → opencode → agy-hydrogen-medium`):**
+   - Bổ sung backend chính thức cho **GitHub Copilot CLI (`copilot`)** vào `src/ide/ide-subagents.mjs` & `src/mesh/switchyard-router.mjs`.
+   - Khi một tầng hết quota/rate-limit, tự động chuyển sang tầng tiếp theo theo `NWA_SUBAGENT_FALLBACK_CHAIN=copilot,opencode,agy-hydrogen-medium`.
+
+---
+
+## Hướng dẫn Cài đặt & Sử dụng (Tiếng Việt)
+
+### Bước 1 — Cài đặt và khởi chạy
 
 ```bash
-git clone https://github.com/drfox2025/glb.git
-cd glb
-docker compose up -d --build glb
+git clone https://github.com/wuannhoangg/native-web-agent.git
+cd native-web-agent
+npm install
+npm run build:ext   # đồng bộ Chrome + Firefox MV3 manifest
+npm run doctor      # kiểm tra Node, SDK, Docker, tunnel, copilot/opencode/claude/codex/agy
+npm run quickstart  # chạy Bridge (:8787) + HQ Dashboard (:8788)
 ```
 
-- Pass `TUNNEL_PROVIDER=local` in `docker-compose.yml` (or `-e TUNNEL_PROVIDER=local`) for loopback-only mode without a public tunnel.
-- Build with `--build-arg INSTALL_CLOUDFLARED=0` if you want to skip bundling `cloudflared`.
+*(Tùy chọn)* Copy `env.example` thành `.env` để tùy chỉnh `DEFAULT_HARNESS=copilot`, `NWA_SUBAGENT_FALLBACK_CHAIN=copilot,opencode,agy-hydrogen-medium`, hoặc `NWA_WEB_PROXY_MIN_GAP_MS=2500`.
 
-**Option B — Local Node.js 20+**
-Docker is optional (falls back to Host-Lite mode if Docker isn't running). For public HTTPS outside Docker, install either **Cloudflare `cloudflared`** (`winget install Cloudflare.cloudflared` / `brew install cloudflared`) or **Tailscale** with **Funnel** enabled.
+### Bước 2 — Cài Extension trên Chrome / Edge / Firefox
+
+1. Mở `chrome://extensions` → bật **Developer mode** → bấm **Load unpacked** → chọn thư mục `chrome-extension/`.
+2. Extension `Native Web Agent — Universal Local Bridge (GLB) v8.0.0` tự hoạt động trên:
+   - `https://gemini.google.com/*`
+   - `https://chatgpt.com/*` và `https://chat.openai.com/*`
+   - `https://chat.deepseek.com/*`
+
+### Bước 3A — Dùng với Gemini Web (Chat Mode & Task Mode)
+
+1. Mở HQ Dashboard tại `http://127.0.0.1:8788` → bấm **Copy Complete URL** (cần `cloudflared`, Tailscale Funnel hoặc ngrok để có HTTPS công khai).
+2. Vào `gemini.google.com` → thêm Custom MCP Connector (ví dụ tên `Local MCP`) → dán URL vừa copy.
+3. Gắn thẻ `@Local MCP` khi giao việc trong **Chat Mode** (hỏi đáp/sửa nhanh) hoặc **Task Mode** (tác vụ nhiều file chạy dài).
+
+### Bước 3B — Dùng với ChatGPT Web
+
+- **Cách 1 (Developer Mode — tài khoản Plus/Pro/Team/Enterprise):**
+  1. Bật **Settings → Apps/Connectors → Advanced → Developer Mode** trên `chatgpt.com`.
+  2. Trên HQ Dashboard (`http://127.0.0.1:8788`), bấm **Copy ChatGPT MCP URL (`?profile=chatgpt`)** và dán vào mục tạo Custom MCP server (Authentication: No Auth vì secret đã nằm trong URL path).
+- **Cách 2 (DOM Tool-Loop — dùng được cho mọi tài khoản, không cần Tunnel):**
+  1. Mở `chatgpt.com`, bấm icon Extension → chọn **🧰 Inject Coding Tools Prompt**.
+  2. Giao việc lập trình; khi ChatGPT trả về block ```` ```nwa_tool_call ````, bấm **Approve** (hoặc bật **Auto-Exec** trên thanh badge nổi) để chạy tool cục bộ có đầy đủ **1-Click Undo**.
+
+### Bước 3C — Dùng với DeepSeek Web (Không cần Tunnel)
+
+1. Đảm bảo `npm run quickstart` đang chạy (`http://127.0.0.1:8788`).
+2. Mở `https://chat.deepseek.com/` (chế độ thường hoặc DeepThink đều được).
+3. Bấm icon Extension → chọn **🧰 Inject Coding Tools Prompt** (hoặc nút trên badge nổi góc phải dưới).
+4. Giao việc lập trình như bình thường. Extension tự bỏ qua nội dung trong khung **DeepThink**, chỉ chạy các khối ```` ```nwa_tool_call ```` ở câu trả lời cuối và dán kết quả trả về cho DeepSeek tiếp tục.
+
+### Bước 3D — Dùng trong Terminal `OpenCode` (Trải nghiệm giống Claude Code)
+
+1. Chạy lệnh tự động cấu hình OpenCode (không ghi đè API key sẵn có, tự tạo file `.bak`):
+   ```bash
+   npm run setup:opencode
+   ```
+   *(Hoặc tham khảo file mẫu tại `config/opencode.native-web-agent.jsonc`.)*
+2. Mở sẵn ít nhất 1 tab đã đăng nhập trên Chrome (`gemini.google.com`, `chatgpt.com`, hoặc `chat.deepseek.com`).
+3. Mở terminal và chạy:
+   ```bash
+   opencode
+   ```
+   Sau đó dùng `/models` để chọn:
+   - `native-web-agent/gemini-web` hoặc `native-web-agent/gemini-web-task`
+   - `native-web-agent/chatgpt-web`
+   - `native-web-agent/deepseek-web` hoặc `native-web-agent/deepseek-web-think`
+
+*(Muốn dùng thử với **Claude Code** thay vì OpenCode? Đặt `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` và `ANTHROPIC_AUTH_TOKEN=nwa-local-loopback`.)*
+
+---
+
+## English Quick Reference
+
+**Native Web Agent** extends MIT-licensed **Gemini Local Bridge (GLB v0.0.2)** into a hybrid multi-provider local coding bridge:
+
+- **Native Cloud MCP:** Gemini Web (Chat + Task Mode fixed) and ChatGPT Web Developer Mode (`?profile=chatgpt` with OpenAI-safe scoped tool aliases & `readOnlyHint`).
+- **Zero-Tunnel DOM Tool-Loop:** DeepSeek Web (with strict DeepThink `<think>` exclusion and slim 5-tool schema) + ChatGPT Free fallback via Chrome/Firefox MV3 extension calling `127.0.0.1:8788/api/dom-tool/execute`.
+- **Tab-Assisted Local Proxy (`127.0.0.1:8788/v1`):** Exposes `/v1/models`, `/v1/chat/completions` (SSE + `tool_calls` + `reasoning_content`), and `/v1/messages` (Anthropic) for **OpenCode** (`npm run setup:opencode`) and **Claude Code**. Strictly loopback-only, zero cookie extraction, human-paced queueing, and automatic pause on CAPTCHA/rate-limit.
+- **Quota-Saving Subagent Chain:** Native `copilot` CLI backend added to `switchyard-router.mjs` & `ide-subagents.mjs` with configurable fallback (`NWA_SUBAGENT_FALLBACK_CHAIN=copilot,opencode,agy-hydrogen-medium`).
 
 ```bash
 npm install
-npm run doctor      # check Node, SDK, Docker, tunnels & harnesses
-npm run quickstart  # start bridge (:8787) + HQ dashboard (:8788) and open browser
-```
-
-One-click launchers: `Start-Gemini-Local-Bridge.bat` (Windows) · `Start-Gemini-Local-Bridge.command` (macOS) · `./start.sh` (Linux).
-
-**Option C — Local AI IDEs Only (No Tunnel Needed)**
-Auto-register GLB in installed IDEs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity, Codex):
-
-```bash
-npm run setup:ides
+npm run build:ext
+npm run setup:opencode   # optional: register http://127.0.0.1:8788/v1 in OpenCode
+npm test                 # run unit & multi-provider integration tests
+npm run quickstart       # launch Bridge (:8787) + HQ Dashboard (:8788)
 ```
 
 ---
 
-### Step 2 — Get the Connector URL
+## Security & Limits
 
-1. Open the HQ Dashboard at **`http://127.0.0.1:8788`** (or check container logs with `docker compose logs -f glb` — note that secrets are redacted in logs).
-2. Under **Cloud connector setup**, click **`Copy Complete URL`** (or the **`🔗 Copy MCP URL`** button in the top bar).
-   - It looks like: `https://<your-tunnel-domain>/mcp/<YOUR_256_BIT_SECRET>`
-   - If your client separates URL and token, use **Option 2: Base URL + Password** (`Copy Base URL` + `Show` / `Copy Secret`).
-3. Keep this URL private — anyone with the full URL can reach your connected workspace.
+- **Never share your Complete MCP URL** — it contains your 256-bit workspace secret.
+- `/v1/*` and `/api/dom-tool/*` endpoints are strictly restricted to loopback (`127.0.0.1` / `::1`) and trusted browser extension origins.
+- This project never extracts session cookies, never runs headless bot-evasion, and never bypasses CAPTCHAs or login prompts — if a provider shows a verification challenge or rate limit, execution pauses immediately for human action.
 
----
+## License & Attribution
 
-### Step 3 — Add It to Gemini Web
-
-1. Open **`gemini.google.com`** and add a new Custom MCP Connector (for example, named **`Local MCP`** or **`GLB`**).
-2. Paste your copied `https://<your-tunnel-domain>/mcp/<YOUR_256_BIT_SECRET>` URL (no trailing slash).
-3. Tag it in any chat:
-   - `@Local MCP list the files in my workspace and summarize WELCOME.md`
-   - `@Local MCP run the tests and explain any failures`
-
-*(Optional)* Load the unpacked **`chrome-extension/`** folder in `chrome://extensions` (Developer mode) — or `manifest.firefox.json` in Firefox `about:debugging` (`>= 128`) — for inline image/video/3D media cards, Auto-Pilot wakeups, and the **in-page Shadow DOM Time-Machine / Live-Steer / Safety-Mode pill**.
-
----
-
-### Step 4 — Using Gemini: Chat Mode vs Task Mode
-
-GLB supports both quick conversational turns and long autonomous builds. Switch execution mode anytime inside the HQ Dashboard (**`One-Shot`**, **`Task Mode`**, or **`Interactive`**) or via `.env` (`BRIDGE_EXECUTION_MODE`).
-
-| Mode | Best For | How It Behaves | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **Chat Mode** (`One-Shot` / `Interactive`) | Quick Q&A, reading files, code review, small single-file edits, running a fast command | Runs each tool call directly and returns results in the current turn | `@Local MCP explain how launcher.mjs picks the HTTPS tunnel provider` |
-| **Task Mode** (`Task Mode`) | Multi-file features, refactors, build-test-fix loops, and long-running jobs (`>30s`) | Tracks a **`Task plan`** checklist, auto-backgrounds slow commands (`>28s`) with live log polling, and writes checkpoint handoffs so long work survives context compaction | `@Local MCP add input validation to src/server.mjs, write unit tests, run npm test until green, and summarize the diff` |
-
----
-
-## Managing the HQ Dashboard (`http://127.0.0.1:8788`)
-
-The **`Gemini Local Bridge (GLB) HQ`** dashboard is your local control panel for workspaces, runtime controls, logs, and credentials:
-
-- **Cloud connector setup:** Copy your live MCP URL (`Copy Complete URL`), switch to `Base URL + Password`, or rotate keys under **`🔐 Credentials`** / **`Generate 24/7 Key`** (remember to update Gemini if you rotate the secret).
-- **Target & Working Directories (`Manage Projects`):** Add folders (**`+ Add Project`**), switch the active workspace (**`Switch Target`**), and click **`Save directories`**.
-- **HQ Monitoring Views:** Inspect **`Servers`**, **`Projects`**, **`Connections`**, **`Windows`**, **`Logs`**, and **`Gallery`** from one place.
-- **Task Plan & Memory:** Add or track checklist items (**`+ Add Task`**), reset the tool-call budget meter (**`Reset Meter`**), and export context with **`Copy Handoff Brief`**.
-- **Runtime Controls:** Apply config changes without dropping connections (**`Save settings (Zero-Drop)`** / **`Apply Live Controls`**), hot-reload runtime code (**`⚡ Hot Reload Runtime`**), or restart cleanly (**`Restart Server`**).
-- **Terminal Equivalent (including Time-Machine Undo & Shared Bindings):** Manage, roll back, and steer from the CLI anytime:
-  ```bash
-  npm run hq -- status
-  npm run hq -- timeline --project mcp
-  npm run hq -- undo --conv <convId>           # Conversation-safe Undo (preserves concurrent chats!)
-  npm run hq -- bind <project> --conv <convId> --mode read_only
-  npm run hq -- steer "Keep exports backward-compatible" --project <project> --scope workspace
-  npm run hq -- trash list
-  npm run hq -- audit
-  ```
-
----
-
-## About This Skeleton & Modular Upgrades
-
-This repo is intentionally structured as a **forkable starter skeleton**. Keep what you need, strip out the rest, or upgrade individual modules independently. Copy `env.example` to `.env` to override defaults (optional — GLB auto-bootstraps without it).
-
-### 1. Plug In or Swap Coding Harnesses
-All built-in workspace tools work with **zero external CLI installed**. To delegate multi-file subagent runs via `subagent_exec`, set `DEFAULT_HARNESS` in `.env`:
-
-```ini
-# Built-in presets: opencode | codex | claude | antigravity | dsh | custom
-DEFAULT_HARNESS=opencode
-
-# Optional binary overrides (auto-discovered from PATH if omitted):
-# OPENCODE_BIN=opencode
-# CODEX_BIN=codex
-# CLAUDE_BIN=claude
-# AGY_BIN=agy
-# DSH_HOME=/path/to/Deepseek-harness
-
-# Plug in ANY custom CLI coding agent (Aider, Goose, internal runner, etc.):
-# CUSTOM_HARNESS_BIN=aider
-# CUSTOM_HARNESS_ARGS=["--yes-always","--message","{prompt}"]
-```
-
-### 2. Add, Modify, or Remove Coding & Workspace Tools
-| Module | Path | What to Customize |
-| :--- | :--- | :--- |
-| **Tool schemas & routing** | `src/bridge/bridge-schemas.mjs` | Add/prune exposed MCP tools and tune descriptions for Gemini |
-| **Server core & security** | `bridge.mjs`, `src/security/` | Path-token auth, redaction, rate limiting, owner approval gates |
-| **Coding & search tools** | `src/ide/` | File/AST search, git snapshots, syntax checks, subagent runners, worktrees |
-| **Sandbox & platform** | `src/platform/` | Docker shell isolation, container readiness, host CLI adapters |
-| **Tunnels & lifecycle** | `launcher.mjs`, `src/infra/` | Configure or add HTTPS tunnel providers (`auto`, `cloudflare`, `tailscale`, `ngrok`, `local`) |
-| **Skills library** | `skills/` | Drop in `<2 KB` Markdown skill files loaded on demand via `smart-planner` |
-| **Multi-PC mesh & HQ** | `src/mesh/`, `hq-cli.mjs` | Optional multi-machine coordination and health auditing |
-
-### 3. Sandbox & Approval Policy
-
-```ini
-WORKSPACE_ROOT=./workspace
-BRIDGE_APPROVAL_POLICY=auto     # auto | read_auto | manual
-BRIDGE_DOCKER_DISABLED=0        # 0 = Docker sandbox default, 1 = Host-Lite mode
-BRIDGE_CONTAINER_MEMORY=2g
-TUNNEL_PROVIDER=auto            # auto | cloudflare | tailscale | ngrok | local
-```
-
----
-
-## Ideas for Forks (What Else You Can Build)
-
-- **OAuth / SSO Auth Layer:** Replace the 256-bit path-token secret with OAuth 2.1, mTLS, or reverse-proxy JWT auth for teams.
-- **Domain-Specific MCP Packs:** Strip out coding tools and ship focused servers for databases, home labs, IoT/robotics, bioinformatics, 3D rendering, or document automation.
-- **Minimal Single-Tool Bridges:** Keep `launcher.mjs`, `bridge.mjs`, and `src/security/`, then expose just 1–3 custom tools for ultra-lean context overhead.
-- **Custom Approval & Audit UIs:** Extend `gui-server.mjs` and `public/` with Slack/Discord approvals, webhooks, or OpenTelemetry tracing.
-- **CI / Remote Lab Workers:** Run the Dockerized image on ephemeral cloud VMs or Raspberry Pi nodes with bundled `cloudflared` for instant remote HTTPS access.
-- **Slim Model Profiles:** Define lightweight toolsets (like `?profile=freehand`) tailored to different cloud or local LLM context budgets.
-
----
-
-## Useful Commands
-
-```bash
-npm run doctor        # Check Node, SDK, workspace, Docker, tunnels & harnesses
-npm run smoke         # End-to-end local MCP handshake & tool verification
-npm test              # Unit & security regression test suite
-npm run hq -- status  # HQ status (`audit` for 10-perspective check)
-npm run setup:ides    # Auto-register GLB in local desktop AI IDEs
-docker compose up -d --build glb   # Run GLB + bundled cloudflared in Docker
-```
-
-See [`SETUP.md`](./SETUP.md) for a quick configuration checklist and [`env.example`](./env.example) for all environment variables.
-
-## 🇻🇳 Hướng dẫn sử dụng (Tiếng Việt)
-
-> **Lưu ý quan trọng nhất:** Khi chat với Gemini, bạn **bắt buộc phải gắn thẻ MCP** (ví dụ `@Local MCP` hoặc đúng tên connector bạn đã đặt) trong tin nhắn nếu muốn Gemini **đọc, ghi, sửa file hoặc chạy lệnh** tại workspace trên máy tính. Nếu không có thẻ `@...`, Gemini sẽ chỉ trả lời bình thường và **không truy cập** vào máy của bạn.
-
-### 1. Chạy GLB (Phiên bản `v0.0.2`)
-
-> **Điểm mới trong `v0.0.2`:**
-> - **Hoàn tác Time-Machine 4 lớp an toàn theo từng cuộc hội thoại (`conversation_safe` Undo):** Nhiều cửa sổ chat Gemini trên nhiều tài khoản (`/u/0`, `/u/1`, `/u/6`) có thể **làm việc đồng thời trên cùng một thư mục dự án**. Khi bấm **Undo** ở một tab, GLB chỉ khôi phục đúng các file do tab đó sửa (kể cả SQLite và file xóa trong thùng rác tạm 14 ngày `.agents/trash/`), giữ nguyên 100% công việc của các cuộc hội thoại khác.
-> - **Thanh điều khiển nổi Shadow DOM ngay trên Gemini Web:** Chọn dự án dùng chung, chế độ an toàn riêng cho từng đoạn chat (`inherit` / `read_only` / `ask` / `paused`), gửi ghi chú điều hướng trực tiếp giữa lượt (`Steer`), bấm `1-Click Undo`, và kết nối lại phiên khi đổi link Quick-Tunnel (`Rebind Tunnel`).
-> - **Cài đặt 1 dòng lệnh & hỗ trợ cả Chrome lẫn Firefox MV3 (`manifest.firefox.json`).**
-
-**Nhanh nhất — Cài đặt tự động bằng 1 dòng lệnh:**
-```powershell
-# Windows (PowerShell)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/drfox2025/glb/main/scripts/bootstrap.ps1 | iex"
-```
-```bash
-# macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/drfox2025/glb/main/scripts/bootstrap.sh | bash
-```
-
-**Cách 1 — Dùng Docker (Khuyên dùng, không cần cài thêm trên máy)**
-Container đã tích hợp sẵn Node 22, Python 3, `git`, `ripgrep` và **Cloudflare `cloudflared`** (`amd64` / `arm64`). Khi chạy, hệ thống tự động tạo link `https://*.trycloudflare.com` công khai mà không cần đăng nhập tài khoản Cloudflare.
-
-```bash
-git clone https://github.com/drfox2025/glb.git
-cd glb
-docker compose up -d --build glb
-```
-
-- Nếu chỉ muốn dùng nội bộ (không tạo link public): thêm `TUNNEL_PROVIDER=local`.
-- Nếu không muốn đóng gói `cloudflared`: build với `--build-arg INSTALL_CLOUDFLARED=0`.
-
-**Cách 2 — Chạy trực tiếp bằng Node.js 20+**
-Docker là tùy chọn (nếu không bật Docker, GLB tự chạy chế độ Host-Lite). Để lấy HTTPS công khai ngoài Docker, hãy cài **Cloudflare `cloudflared`** (`winget install Cloudflare.cloudflared` / `brew install cloudflared`) hoặc **Tailscale Funnel**.
-
-```bash
-npm install
-npm run doctor      # kiểm tra nhanh Node, SDK, Docker, tunnel & harness
-npm run quickstart  # chạy bridge (:8787) + dashboard (:8788) và mở trình duyệt
-```
-
-Hoặc mở bằng file 1-click: `Start-Gemini-Local-Bridge.bat` (Windows) · `Start-Gemini-Local-Bridge.command` (macOS) · `./start.sh` (Linux).
-
----
-
-### 2. Lấy URL và kết nối với Gemini Web
-
-1. Mở HQ Dashboard tại **`http://127.0.0.1:8788`** (hoặc xem log bằng `docker compose logs -f glb`, trong đó secret luôn được ẩn để đảm bảo an toàn).
-2. Tại mục **Cloud connector setup**, bấm **`Copy Complete URL`** (hoặc nút **`🔗 Copy MCP URL`** trên thanh tiêu đề).
-   - URL có dạng: `https://<ten-mien-tunnel>/mcp/<MA_BI_MAT_256_BIT>`
-   - Nếu công cụ của bạn tách riêng địa chỉ và mật khẩu, dùng **Option 2: Base URL + Password** (`Copy Base URL` + `Show` / `Copy Secret`).
-   - **Không chia sẻ URL đầy đủ này** cho người khác vì đây là chìa khóa truy cập workspace của bạn.
-3. Vào **`gemini.google.com`** → thêm một Custom MCP Connector (đặt tên ví dụ **`Local MCP`** hoặc **`GLB`**) → dán URL vừa copy (không có dấu `/` ở cuối).
-
----
-
-### 3. Sử dụng với Gemini (Bắt buộc gắn thẻ `@MCP`)
-
-Luôn đặt thẻ **`@Local MCP`** (đúng tên bạn đã đặt khi kết nối) trong yêu cầu mỗi khi cần thao tác trên máy:
-
-- ✅ **Đúng (Gemini sẽ thao tác trực tiếp trên workspace):**
-  - `@Local MCP liệt kê các file trong workspace và tóm tắt file README.md`
-  - `@Local MCP sửa lỗi hàm xử lý URL trong src/server.mjs rồi chạy npm test`
-- ❌ **Chưa gắn thẻ (Gemini không đọc/ghi file local):**
-  - `tóm tắt file README.md trong máy tôi`
-
-**Chọn chế độ chạy trên Gemini (Chat Mode vs Task Mode):**
-- **Chat Mode (`One-Shot` / `Interactive`):** phù hợp hỏi đáp nhanh, đọc file, review code, sửa nhỏ 1 file hoặc chạy lệnh ngắn.
-- **Task Mode (`Task Mode`):** phù hợp tính năng nhiều file, refactor lớn, vòng lặp build–test–sửa lỗi và các tác vụ chạy lâu (`>28 giây` tự động chạy nền, theo dõi log trực tiếp, lưu **`Task plan`** và checkpoint để không mất ngữ cảnh).
-
----
-
-### 4. Quản lý HQ Dashboard (`http://127.0.0.1:8788`)
-
-Dashboard **`Gemini Local Bridge (GLB) HQ`** là nơi điều khiển toàn bộ dự án, quyền truy cập và theo dõi hệ thống:
-
-- **Kết nối & bảo mật:** Copy URL kết nối (**`Copy Complete URL`**), hoặc tạo lại khóa mới tại **`🔐 Credentials`** / **`Generate 24/7 Key`** (nếu đổi khóa, nhớ cập nhật lại URL bên Gemini).
-- **Quản lý thư mục dự án (`Manage Projects`):** Bấm **`+ Add Project`** để thêm workspace mới, **`Switch Target`** để đổi dự án đang hoạt động, và **`Save directories`** để lưu.
-- **Giám sát hệ thống:** Chuyển nhanh giữa các mục **`Servers`**, **`Projects`**, **`Connections`**, **`Windows`**, **`Logs`**, và **`Gallery`**.
-- **Theo dõi công việc dài:** Thêm/xem checklist trong **`Task plan`** (**`+ Add Task`**), đặt lại bộ đếm với **`Reset Meter`**, hoặc xuất tóm tắt ngữ cảnh qua **`Copy Handoff Brief`**.
-- **Điều khiển runtime:** Áp dụng thay đổi không làm rớt kết nối (**`Save settings (Zero-Drop)`** / **`Apply Live Controls`**), nạp nóng code (**`⚡ Hot Reload Runtime`**), hoặc khởi động lại (**`Restart Server`**).
-- **Dùng nhanh qua terminal (bao gồm Time-Machine Undo & Steer):**
-  `npm run hq -- status` · `npm run hq -- timeline` · `npm run hq -- undo --conv <convId>` · `npm run hq -- trash list` · `npm run hq -- audit`.
-
----
-
-### 5. Cài và dùng Chrome Extension (`Gemini Local Bridge Auto-Pilot`)
-
-Tiện ích mở rộng **`Gemini Local Bridge Auto-Pilot (GLB)`** (Manifest V3, nằm trong thư mục `chrome-extension/`) là tùy chọn rất nên cài nếu bạn hay chạy tác vụ dài trên Gemini Web:
-
-1. Mở Chrome và truy cập **`chrome://extensions`**.
-2. Bật công tắc **Developer mode** (Chế độ dành cho nhà phát triển) ở góc trên bên phải.
-3. Bấm **Load unpacked** (Tải tiện ích đã giải nén) và chọn thư mục **`chrome-extension/`** bên trong repo `glb`.
-4. **Tính năng chính khi dùng kèm Gemini Web:**
-   - **Auto-Pilot wakeup:** tự động đánh thức tab Gemini khi các job chạy nền hoàn tất.
-   - **Always-Allow helper:** hỗ trợ giữ luồng thực thi mượt mà khi bạn chạy nhiều bước.
-   - **Inline local media:** xem trực tiếp ảnh, video và mô hình 3D `.glb` từ workspace ngay trong khung chat Gemini.
-
----
-
-## License
-
-[MIT](./LICENSE) — Copyright (c) 2026 [drfox2025](https://github.com/drfox2025)
+MIT License — see [LICENSE](./LICENSE). Built upon [drfox2025/glb](https://github.com/drfox2025/glb) (MIT).

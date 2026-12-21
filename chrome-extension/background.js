@@ -3,6 +3,27 @@
 // polls http://127.0.0.1:8787/autopilot/nudge reliably, and drives unthrottled background
 // ticks & timers so unfocused/occluded Gemini windows click Allow/Always Allow and type Proceed.
 
+const SUPPORTED_PROVIDER_ORIGINS = [
+  'https://gemini.google.com/',
+  'https://chatgpt.com/',
+  'https://chat.openai.com/',
+  'https://chat.deepseek.com/'
+];
+
+function detectProviderFromUrl(url) {
+  try {
+    const u = new URL(String(url || ''));
+    if (u.hostname === 'gemini.google.com') return 'gemini';
+    if (u.hostname === 'chatgpt.com' || u.hostname === 'chat.openai.com') return 'chatgpt';
+    if (u.hostname === 'chat.deepseek.com') return 'deepseek';
+  } catch {}
+  return null;
+}
+
+function isSupportedProviderUrl(url) {
+  return Boolean(detectProviderFromUrl(url));
+}
+
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -256,8 +277,13 @@ async function handleHqWindowCommand(cmd, senderTab) {
   }
 }
 
-async function pollLocalNudge(nudgeUrl, senderTab) {
+async function pollLocalNudge(nudgeUrl, senderTab, provider, mode) {
   let target = nudgeUrl || 'http://127.0.0.1:8787/autopilot/nudge';
+  if (provider || mode) {
+    const sep = target.includes('?') ? '&' : '?';
+    if (provider) target += `${sep}provider=${encodeURIComponent(provider)}`;
+    if (mode) target += `${target.includes('?') ? '&' : '?'}mode=${encodeURIComponent(mode)}`;
+  }
   if (senderTab?.id) {
     const sep = target.includes('?') ? '&' : '?';
     const place = virtualParkedTabs.get(senderTab.id)?.placement || '';
@@ -625,7 +651,70 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'MCP_POLL_NUDGE') {
-    pollLocalNudge(message.url, sender?.tab).then(sendResponse).catch(err => sendResponse({ ok: false, error: String(err) }));
+    pollLocalNudge(message.url, sender?.tab, message.provider, message.mode).then(sendResponse).catch(err => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_DOM_TOOL_EXEC') {
+    const p = message.payload || {};
+    fetch('http://127.0.0.1:8788/api/dom-tool/execute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ provider: p.provider, convId: p.convId, tool: p.tool, arguments: p.arguments })
+    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, result: null, error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_DOM_TOOL_SCHEMA') {
+    const provider = encodeURIComponent(message.provider || message.payload?.provider || '');
+    fetch(`http://127.0.0.1:8788/api/dom-tool/schema?provider=${provider}`, { cache: 'no-store' })
+      .then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, tools: [], prompt: '', error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_DOM_TOOL_UNDO') {
+    const p = message.payload || {};
+    fetch('http://127.0.0.1:8788/api/autopilot/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ conversationId: p.convId, mode: 'conversation_safe' })
+    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_WEB_PROXY_NEXT') {
+    const provider = encodeURIComponent(message.provider || message.payload?.provider || '');
+    const tabId = encodeURIComponent(String(message.tabId ?? sender?.tab?.id ?? ''));
+    const convId = encodeURIComponent(message.convId || message.payload?.convId || '');
+    const mode = encodeURIComponent(message.mode || message.payload?.mode || '');
+    fetch(`http://127.0.0.1:8788/api/web-proxy/next?provider=${provider}&tabId=${tabId}&convId=${convId}&mode=${mode}`, { cache: 'no-store' })
+      .then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, job: null, error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_WEB_PROXY_CHUNK') {
+    fetch('http://127.0.0.1:8788/api/web-proxy/chunk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ jobId: message.jobId, delta: message.delta, reasoningDelta: message.reasoningDelta, text: message.text })
+    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_WEB_PROXY_COMPLETE') {
+    fetch('http://127.0.0.1:8788/api/web-proxy/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        jobId: message.jobId,
+        text: message.text != null ? message.text : (message.bodyText || ''),
+        reasoningText: message.reasoningText || '',
+        error: message.error || '',
+        errorCode: message.errorCode || '',
+        humanInterventionRequired: !!message.humanInterventionRequired,
+        reason: message.reason || '',
+        tabId: message.tabId ?? sender?.tab?.id ?? null,
+        convId: message.convId || ''
+      })
+    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'MCP_ACK_NUDGE') {
@@ -702,9 +791,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.action?.onClicked?.addListener(async (tab) => {
-  if (!tab?.id || !tab.url?.startsWith('https://gemini.google.com/')) return;
+  if (!tab?.id || !isSupportedProviderUrl(tab.url)) return;
   try {
-    injectMainWorldAlwaysVisible(tab.id);
+    if (detectProviderFromUrl(tab.url) === 'gemini') injectMainWorldAlwaysVisible(tab.id);
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
   } catch (e) {
     console.warn('Auto-Pilot inject failed:', e);
@@ -896,10 +985,16 @@ async function healBlankOrDeadGeminiTab(tabId) {
 async function injectAllOpenGeminiTabs() {
   try {
     await ensureCorsAndOriginRules();
-    const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+    const tabs = [];
+    for (const origin of SUPPORTED_PROVIDER_ORIGINS) {
+      tabs.push(...(await chrome.tabs.query({ url: origin + '*' }).catch(() => [])));
+    }
+    const seen = new Set();
     for (const tab of tabs || []) {
       if (!tab?.id) continue;
-      if (tab.active) {
+      if (seen.has(tab.id)) continue;
+      seen.add(tab.id);
+      if (tab.active && detectProviderFromUrl(tab.url) === 'gemini') {
         const reloaded = await healBlankOrDeadGeminiTab(tab.id);
         if (reloaded) continue;
       }
@@ -927,7 +1022,7 @@ chrome.windows?.onFocusChanged?.addListener(async (windowId) => {
   if (!windowId || windowId < 0 || !chrome.tabs?.query) return;
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, windowId });
-    if (activeTab?.id && activeTab.url?.startsWith('https://gemini.google.com/')) {
+    if (activeTab?.id && detectProviderFromUrl(activeTab.url) === 'gemini') {
       void healBlankOrDeadGeminiTab(activeTab.id);
     }
   } catch {}
@@ -998,9 +1093,10 @@ async function cleanseBrowserMemory({ aggressive = false, reason = 'auto' } = {}
     if (!tab.active && !tab.pinned && (url === 'chrome://newtab/' || url === 'about:blank') && chrome.tabs.remove) {
       try { await chrome.tabs.remove(tab.id); closedDuplicates++; continue; } catch {}
     }
-    const isGemini = url.startsWith('https://gemini.google.com/');
+    const provider = detectProviderFromUrl(url);
+    const isSupported = isSupportedProviderUrl(url);
     let geminiState = null;
-    if (isGemini && !tab.discarded) {
+    if (isSupported && !tab.discarded) {
       try {
         const pr = await chrome.tabs.sendMessage(tab.id, { target: 'MCP_POPUP_CONTROL', action: 'purge_memory' });
         if (pr?.ok) {
@@ -1012,10 +1108,8 @@ async function cleanseBrowserMemory({ aggressive = false, reason = 'auto' } = {}
     if (tab.active || tab.discarded || tab.pinned || tab.audible) continue;
     if (!aggressive && allTabs.filter(t => !t.discarded).length < 6) continue;
     if (tab.lastAccessed && (nowTs - tab.lastAccessed) < idleCutoffMs) continue;
-    if (isGemini) {
-      // Never call chrome.tabs.discard on gemini.google.com tabs: discarding tears down live StreamGenerate
-      // sockets (erasing uncommitted turns) and causes cold /u/N/app/...?pageId=none white-screen hydration stalls.
-      // Memory on Gemini tabs is reclaimed safely in-place via purge_memory above.
+    if (isSupported) {
+      // Never discard supported live AI tabs; Gemini memory is reclaimed safely in-place.
       continue;
     }
     if (chrome.tabs.discard) {
@@ -1067,17 +1161,20 @@ async function superviseScheduledWakeups() {
     const pendingRuns = summary.dueRuns.filter(r => r && r.status === 'pending');
     if (!pendingRuns.length) return;
 
-    const openTabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' }) || [];
+    const openTabs = [];
+    for (const origin of SUPPORTED_PROVIDER_ORIGINS) {
+      openTabs.push(...(await chrome.tabs.query({ url: origin + '*' }).catch(() => [])));
+    }
     const nowTs = Date.now();
 
     for (const run of pendingRuns) {
       const targetConv = String(run.targetConversationId || '').trim();
       const targetUrl = String(run.conversationUrl || '').trim();
-      const isEstablishedUrl = (u) => typeof u === 'string' && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?(?:app|gem)\/[A-Za-z0-9_-]+/.test(u);
+      const isEstablishedUrl = (u) => isSupportedProviderUrl(u);
       const establishedTabs = openTabs.filter(t => isEstablishedUrl(t.url));
       let matchedTab = null;
       if (targetConv) {
-        matchedTab = establishedTabs.find(t => typeof t.url === 'string' && t.url.includes(`/app/${targetConv}`));
+        matchedTab = establishedTabs.find(t => typeof t.url === 'string' && t.url.includes(targetConv));
       } else if (establishedTabs.length > 0) {
         matchedTab = establishedTabs.find(t => t.active) || establishedTabs[0];
       }
@@ -1104,7 +1201,7 @@ async function superviseScheduledWakeups() {
             }
           }
         }
-      } else if (run.autoOpenTab !== false && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?(?:app|gem)\/[a-zA-Z0-9_-]+/.test(targetUrl) && chrome.tabs?.create) {
+      } else if (run.autoOpenTab !== false && isSupportedProviderUrl(targetUrl) && chrome.tabs?.create) {
         const key = targetConv || targetUrl;
         const lastOpen = autoOpenedScheduleTabs.get(key) || 0;
         if (nowTs - lastOpen >= 90000) {
@@ -1133,8 +1230,8 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
   if (changeInfo?.status === 'complete' && newlyOpenedScheduleTabIds.has(tabId)) {
     newlyOpenedScheduleTabIds.delete(tabId);
-    if (tab?.url?.startsWith('https://gemini.google.com/')) {
-      injectMainWorldAlwaysVisible(tabId);
+    if (isSupportedProviderUrl(tab?.url)) {
+      if (detectProviderFromUrl(tab.url) === 'gemini') injectMainWorldAlwaysVisible(tabId);
       chrome.scripting?.executeScript?.({ target: { tabId }, files: ['content.js'] }).catch(() => {});
     }
   }

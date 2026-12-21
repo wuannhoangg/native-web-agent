@@ -288,9 +288,13 @@ header{display:flex;align-items:center;justify-content:space-between;gap:8px;fle
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
         <div>
-          <label for="url">Complete MCP URL (Zero-Auth)</label>
+          <label for="url">Complete MCP URL (Gemini Web / Zero-Auth)</label>
           <input id="url" readonly>
-          <div class="row"><button type="button" id="copy">Copy Complete URL</button></div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" id="copy">Copy Complete URL</button>
+            <button type="button" id="copy-chatgpt-url" class="secondary">Copy ChatGPT MCP URL (?profile=chatgpt)</button>
+            <button type="button" id="copy-opencode-proxy" class="secondary">Copy OpenCode Proxy URL (:8788/v1)</button>
+          </div>
         </div>
         <div>
           <label for="base-url">Base MCP URL</label>
@@ -298,6 +302,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:8px;fle
           <div class="row"><button type="button" id="copy-base" class="secondary">Copy Base URL</button></div>
         </div>
       </div>
+      <div id="nwa-proxy-status" class="code-box" style="margin-top:8px;font-family:system-ui;font-size:0.78rem;color:#0f172a;background:#f8fafc;border-color:#cbd5e1;">🌐 <strong>Multi-Provider Web Proxy:</strong> Checking connected tabs (Gemini / ChatGPT / DeepSeek)…</div>
       <label for="secret-display">24/7 Secret Code / Password</label>
       <div style="display:flex;flex-wrap:wrap;gap:8px;"><input id="secret-display" type="password" readonly style="flex:1"><button type="button" id="toggle-secret" class="secondary">Show</button><button type="button" id="copy-secret">Copy Secret</button></div>
       <div class="code-box" style="margin-top:8px;font-family:system-ui;font-size:0.78rem;color:#334155;background:#faf5ff;border-color:#d8b4fe;">💡 <strong>In New Gemini Web Chats:</strong> If Gemini ever states it cannot inspect your directory in a new chat, mention <code>@remote-workspace-bridge</code> or open your Custom Gem so Gemini activates its connected local tools.</div>
@@ -310,9 +315,9 @@ header{display:flex;align-items:center;justify-content:space-between;gap:8px;fle
       </div>
       <p>Configure the public connector and authentication method in the cloud client. This dashboard verifies only the local bridge; complete a real cloud task to confirm connector compatibility.</p>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin-top:8px;">
-        <div class="card" style="margin:0;background:#f0fdf4;border-color:#bbf7d0;"><h3>Option 1: Complete URL (Recommended)</h3><p style="font-size:0.78rem;">Paste the <strong>Complete MCP URL</strong> into the Server URL field in Gemini Web. The 24/7 secret code is included directly in the path.</p></div>
-        <div class="card" style="margin:0;background:#eff6ff;border-color:#bfdbfe;"><h3>Option 2: Base URL + Password</h3><p style="font-size:0.78rem;">Set URL to <strong>Base MCP URL</strong> (<code>.../mcp</code>). Under Authentication / Headers, select Bearer Token or API Key and paste the <strong>24/7 Secret Code</strong>.</p></div>
-        <div class="card" style="margin:0;background:#faf5ff;border-color:#e9d5ff;"><h3>Gemini Auto-Pilot Bookmarklet</h3><p style="font-size:0.78rem;">Drag to your bookmarks bar or copy the script to auto-approve and auto-continue long tasks.</p><div class="row"><a id="bookmarklet-drag" class="button" href="#">⚡ Gemini Auto-Pilot</a><button type="button" id="copy-bookmarklet" class="secondary">Copy Bookmarklet</button></div></div>
+        <div class="card" style="margin:0;background:#f0fdf4;border-color:#bbf7d0;"><h3>Gemini Web (Chat &amp; Task Mode)</h3><p style="font-size:0.78rem;">Paste the <strong>Complete MCP URL</strong> into Gemini Web Custom MCP Connector. Load <code>chrome-extension/</code> for Task Mode + Auto-Pilot + Always-Allow.</p></div>
+        <div class="card" style="margin:0;background:#eff6ff;border-color:#bfdbfe;"><h3>ChatGPT Web (Developer MCP &amp; DOM Loop)</h3><p style="font-size:0.78rem;">In ChatGPT Developer Mode, paste <strong>Complete URL + <code>?profile=chatgpt</code></strong> (OpenAI-safe tool names &amp; <code>readOnlyHint</code>). Free accounts can use the Extension DOM Tool-Loop with zero tunnel.</p></div>
+        <div class="card" style="margin:0;background:#f8fafc;border-color:#cbd5e1;"><h3>DeepSeek Web &amp; OpenCode Terminal</h3><p style="font-size:0.78rem;">DeepSeek Web uses Extension DOM Tool-Loop (<code>127.0.0.1:8788</code>, DeepThink filtered, no tunnel). For terminal coding agent UX, run <code>npm run setup:opencode</code> and point OpenCode to <code>http://127.0.0.1:8788/v1</code>.</p></div>
       </div>
     </section>
 
@@ -1174,6 +1179,36 @@ async function copyMcpUrl(btn,defaultLabel='🔗 Copy MCP URL'){
   }
 }
 if($('copy'))$('copy').addEventListener('click',()=>copyMcpUrl($('copy'),'Copy Complete URL'));
+if($('copy-chatgpt-url'))$('copy-chatgpt-url').addEventListener('click',async()=>{
+  const base=($('url')?.value||'').trim();
+  if(!base){if($('message'))$('message').textContent='MCP URL not available yet.';return;}
+  const sep=base.includes('?')?'&':'?';
+  const target=`${base}${sep}profile=chatgpt`;
+  await navigator.clipboard.writeText(target);
+  $('copy-chatgpt-url').textContent='✓ Copied ChatGPT URL!';
+  setTimeout(()=>{$('copy-chatgpt-url').textContent='Copy ChatGPT MCP URL (?profile=chatgpt)';},1500);
+});
+if($('copy-opencode-proxy'))$('copy-opencode-proxy').addEventListener('click',async()=>{
+  const proxyUrl=`${location.origin}/v1`;
+  await navigator.clipboard.writeText(proxyUrl);
+  $('copy-opencode-proxy').textContent='✓ Copied OpenCode Proxy!';
+  setTimeout(()=>{$('copy-opencode-proxy').textContent='Copy OpenCode Proxy URL (:8788/v1)';},1500);
+});
+async function refreshNwaWebProxyStatus(){
+  const box=$('nwa-proxy-status');
+  if(!box)return;
+  try{
+    const res=await fetch('/api/web-proxy/status');
+    if(!res.ok)return;
+    const st=await res.json();
+    const tabs=Array.isArray(st.tabs)?st.tabs:[];
+    const counts={gemini:0,chatgpt:0,deepseek:0};
+    for(const t of tabs){if(t?.provider&&counts[t.provider]!==undefined)counts[t.provider]++;}
+    box.innerHTML=`🌐 <strong>Multi-Provider Web Proxy (<code>${location.origin}/v1</code>):</strong> Gemini: <strong>${counts.gemini}</strong> · ChatGPT: <strong>${counts.chatgpt}</strong> · DeepSeek: <strong>${counts.deepseek}</strong> · Queued: <strong>${st.queuedJobs||0}</strong>`;
+  }catch{}
+}
+refreshNwaWebProxyStatus();
+setInterval(refreshNwaWebProxyStatus,5000);
 if($('copy-mcp-url-main'))$('copy-mcp-url-main').addEventListener('click',()=>copyMcpUrl($('copy-mcp-url-main'),'🔗 Copy MCP URL'));
 if($('copy-mcp-url-top'))$('copy-mcp-url-top').addEventListener('click',()=>copyMcpUrl($('copy-mcp-url-top'),'🔗 Copy MCP URL'));
 $('copy-base').addEventListener('click',async()=>{await navigator.clipboard.writeText($('base-url').value);$('copy-base').textContent='Copied';setTimeout(()=>$('copy-base').textContent='Copy Base URL',1500);});

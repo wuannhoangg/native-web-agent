@@ -17,6 +17,9 @@ import {
   selectAdversarialVerifierTier,
   parseAgyUnavailableModelSignal,
   parseCodexQuotaExhaustedSignal,
+  parseCopilotQuotaExhaustedSignal,
+  parseOpenCodeQuotaExhaustedSignal,
+  resolveConfiguredFallbackChain,
   recordUnavailableAgyModels,
   getUnavailableAgyModels,
   resetUnavailableAgyModels,
@@ -757,12 +760,13 @@ function canonicalBackendKey(agent) {
   if (norm === 'agy' || norm === 'antigravity' || norm.startsWith('agy-')) return 'antigravity';
   if (norm === 'claude' || norm === 'claude-code') return 'claude';
   if (norm === 'opencode') return 'opencode';
+  if (norm === 'copilot') return 'copilot';
   if (norm === 'custom') return 'custom';
   return String(agent || 'unknown');
 }
 
 export function getBackendCircuitAvailability(bypassCircuitBreaker = false) {
-  if (bypassCircuitBreaker) return { antigravity: true, codex: true, opencode: true, claude: true, custom: true, dsh: false };
+  if (bypassCircuitBreaker) return { antigravity: true, codex: true, opencode: true, copilot: true, claude: true, custom: true, dsh: false };
   const nowMs = Date.now();
   const isReady = (backend) => {
     const rec = subagentCircuitBreakers.get(backend);
@@ -778,6 +782,7 @@ export function getBackendCircuitAvailability(bypassCircuitBreaker = false) {
     antigravity: isReady('antigravity'),
     codex: isReady('codex'),
     opencode: isReady('opencode'),
+    copilot: isReady('copilot'),
     claude: isReady('claude'),
     custom: isReady('custom'),
     dsh: Boolean(preflightHealthCache.get('dsh')?.ready) && isReady('dsh')
@@ -960,6 +965,7 @@ export async function resolveNativeAgentBinary(agent, { forceRefresh = false } =
   const envHintMap = {
     codex: process.env.CODEX_BIN || '',
     opencode: process.env.OPENCODE_BIN || '',
+    copilot: process.env.COPILOT_BIN || '',
     claude: process.env.CLAUDE_BIN || '',
     custom: process.env.CUSTOM_HARNESS_BIN || '',
     antigravity: process.env.AGY_BIN || ''
@@ -979,6 +985,22 @@ export async function resolveNativeAgentBinary(agent, { forceRefresh = false } =
   }
   const home = os.homedir();
   const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  if (backendKey === 'copilot') {
+    const candidates = process.platform === 'win32'
+      ? [process.env.COPILOT_BIN, 'copilot.ps1', 'copilot.cmd', 'copilot.exe', 'copilot']
+      : [process.env.COPILOT_BIN, 'copilot'];
+    for (const c of candidates) {
+      if (!c) continue;
+      if (path.isAbsolute(c)) {
+        try { if ((await fs.stat(c)).isFile()) { binaryResolutionCache.set(backendKey, { resolvedPath: c, envHint, expiresAt: nowMs + BINARY_CACHE_TTL_MS }); return c; } } catch {}
+      } else {
+        binaryResolutionCache.set(backendKey, { resolvedPath: c, envHint, expiresAt: nowMs + BINARY_CACHE_TTL_MS });
+        return c;
+      }
+    }
+    binaryResolutionCache.set(backendKey, { resolvedPath: 'copilot', envHint, expiresAt: nowMs + BINARY_CACHE_TTL_MS });
+    return 'copilot';
+  }
   if (backendKey === 'opencode') {
     const exeName = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
     const candidates = [
@@ -1454,6 +1476,34 @@ export async function preflightSubagentBackend({ root, agent, dshHome = null, ds
   return { ok: true };
 }
 
+export function buildSubagentCliArgsForTest(targetBackend, targetModel, prompt, extraArgs = []) {
+  const rawArgs = Array.isArray(extraArgs) ? [...extraArgs] : [];
+  if (targetBackend === 'copilot') {
+    const hasModelFlag = rawArgs.some(a => a === '--model' || String(a).startsWith('--model='));
+    const modelFlags = (!hasModelFlag && targetModel) ? ['--model', targetModel] : [];
+    return ['-p', String(prompt || ''), '--allow-all', '--no-ask-user', '--silent', ...modelFlags, ...rawArgs];
+  }
+  if (targetBackend === 'opencode') {
+    const hasSubcmd = rawArgs[0] === 'run';
+    const hasModelFlag = rawArgs.some(a => a === '-m' || a === '--model' || String(a).startsWith('--model='));
+    const prefix = hasSubcmd ? [] : ['run'];
+    const modelFlags = (!hasModelFlag && targetModel) ? ['-m', targetModel] : [];
+    const approveArgs = !rawArgs.includes('--auto') && process.env.OPENCODE_AUTO_APPROVE === '1' ? ['--auto'] : [];
+    return [...prefix, ...modelFlags, ...rawArgs, ...approveArgs, String(prompt || '')];
+  }
+  if (targetBackend === 'agy-hydrogen-medium') {
+    const hasModelFlag = rawArgs.some(a => a === '--model' || String(a).startsWith('--model='));
+    const prefix = [
+      ...(!hasModelFlag ? ['--model', targetModel || 'gemini-4-hydrogen-medium'] : []),
+      ...(!rawArgs.includes('--mode') && !rawArgs.some(a => String(a).startsWith('--mode=')) ? ['--mode', 'auto'] : []),
+      ...(!rawArgs.includes('--dangerously-skip-permissions') ? ['--dangerously-skip-permissions'] : [])
+    ];
+    const hasPromptFlag = rawArgs.some(a => a === '--prompt' || a === '-p' || a === '--print');
+    return hasPromptFlag ? [...prefix, ...rawArgs, String(prompt || '')] : [...prefix, ...rawArgs, '--prompt', String(prompt || '')];
+  }
+  return [...rawArgs, String(prompt || '')];
+}
+
 export async function runSubagent({
   root,
   agent,
@@ -1797,13 +1847,20 @@ export async function runSubagent({
     }
   } else {
     const buildTargetCliArgs = (targetBackend, targetModel) => {
+      if (targetBackend === 'copilot') {
+        const rawArgs = extraArgs ? [...extraArgs] : [];
+        const hasModelFlag = rawArgs.some(a => a === '--model' || String(a).startsWith('--model='));
+        const modelFlags = (!hasModelFlag && targetModel) ? ['--model', targetModel] : [];
+        return ['-p', hydratedPrompt, '--allow-all', '--no-ask-user', '--silent', ...modelFlags, ...rawArgs];
+      }
       if (targetBackend === 'opencode') {
         const rawArgs = extraArgs ? [...extraArgs] : [];
         const hasSubcmd = rawArgs[0] === 'run';
         const hasModelFlag = rawArgs.some(a => a === '-m' || a === '--model' || a.startsWith('--model='));
         const prefix = hasSubcmd ? [] : ['run'];
         const modelFlags = (!hasModelFlag && targetModel) ? ['-m', targetModel] : [];
-        return [...prefix, ...modelFlags, ...rawArgs, hydratedPrompt];
+        const approveArgs = !rawArgs.includes('--auto') && process.env.OPENCODE_AUTO_APPROVE === '1' ? ['--auto'] : [];
+        return [...prefix, ...modelFlags, ...rawArgs, ...approveArgs, hydratedPrompt];
       }
       if (targetBackend === 'claude') {
         const rawArgs = extraArgs ? [...extraArgs] : [];
@@ -1864,12 +1921,15 @@ export async function runSubagent({
       return hasPromptFlag ? [...baseArgs, hydratedPrompt] : [...baseArgs, '--prompt', hydratedPrompt];
     };
     const cliArgs = buildTargetCliArgs(effectiveBackend, effectiveModel);
-    const resolvedExecutable = await resolveNativeAgentBinary(['codex', 'opencode', 'claude', 'custom'].includes(effectiveBackend) ? effectiveBackend : (normAgent === 'agy' ? 'agy' : 'antigravity'));
+    const resolvedExecutable = await resolveNativeAgentBinary(['codex', 'opencode', 'claude', 'copilot', 'custom'].includes(effectiveBackend) ? effectiveBackend : (normAgent === 'agy' ? 'agy' : 'antigravity'));
+    const cliPromptArgIndex = effectiveBackend === 'copilot'
+      ? cliArgs.indexOf(hydratedPrompt)
+      : (effectiveBackend === 'opencode' && cliArgs.at(-1) === hydratedPrompt ? cliArgs.length - 1 : cliArgs.length - 1);
     outcome = await launchHeadless(
       {
         executable: resolvedExecutable,
         args: cliArgs,
-        promptArgIndex: cliArgs.length - 1,
+        promptArgIndex: cliPromptArgIndex >= 0 ? cliPromptArgIndex : cliArgs.length - 1,
         cwd: effectiveCwd,
         workspace,
         timeoutMs: timeoutMs ?? 300000,
@@ -1883,6 +1943,8 @@ export async function runSubagent({
     if (outcome && !outcome.jobId && outcome.exitCode !== 0 && !outcome.timedOut && !outcome.stalled) {
       const combinedText = `${outcome.stderr || ''}\n${outcome.stdout || ''}`;
       const codexGate = effectiveBackend === 'codex' ? parseCodexQuotaExhaustedSignal(combinedText) : { matched: false };
+      const copilotGate = effectiveBackend === 'copilot' ? parseCopilotQuotaExhaustedSignal(combinedText) : { matched: false };
+      const openCodeGate = effectiveBackend === 'opencode' ? parseOpenCodeQuotaExhaustedSignal(combinedText) : { matched: false };
       const gateSignal = effectiveBackend === 'antigravity' ? parseAgyUnavailableModelSignal(combinedText, effectiveModel) : { matched: false };
       if (codexGate.matched) {
         preflightHealthCache.set('codex', { ready: false, expiresAt: Date.now() + codexGate.ttlMs, reason: 'codex_usage_limit' });
@@ -1894,7 +1956,7 @@ export async function runSubagent({
           preferredFallbackModel: gateSignal.preferredFallbackModel
         });
       }
-      if (gateSignal.matched || codexGate.matched) {
+      if (gateSignal.matched || codexGate.matched || copilotGate.matched || openCodeGate.matched) {
         const tierForAgyModel = (m) => /^claude-/i.test(m) ? 'agy-claude' : (/^gemini-4-carbon/i.test(m) ? 'agy-carbon' : (/^gemini-4-neon/i.test(m) ? 'agy-neon' : 'agy-hydrogen'));
         const triedKeys = new Set([`${effectiveBackend}:${effectiveModel || ''}`]);
         const retryQueue = [];
@@ -1905,6 +1967,17 @@ export async function runSubagent({
             retryQueue.push(cand);
           }
         };
+        if (copilotGate.matched || openCodeGate.matched) {
+          for (const chainTier of resolveConfiguredFallbackChain()) {
+            const chainCatalog = getSwitchyardTierCatalog()[chainTier];
+            if (!chainCatalog) continue;
+            pushUnique({
+              backend: chainCatalog.backend,
+              agentLabel: chainCatalog.tier,
+              model: chainCatalog.model
+            });
+          }
+        }
         const preferCodexFirst = !codexGate.matched && backendAvailability.codex !== false && (
           role === 'verifier' || normAgent === 'agy-claude' || Boolean(effectiveModel && /^claude-/i.test(effectiveModel))
         );
@@ -1922,7 +1995,9 @@ export async function runSubagent({
         }
         const origTier = effectiveAgentLabel;
         const origModel = effectiveModel;
-        const origReason = codexGate.matched ? 'codex_usage_limit' : gateSignal.reason;
+        const origReason = codexGate.matched
+          ? 'codex_usage_limit'
+          : (copilotGate.matched ? 'copilot_usage_limit' : (openCodeGate.matched ? 'opencode_usage_limit' : gateSignal.reason));
         let attempts = 0;
         while (retryQueue.length > 0 && attempts < 3) {
           const rt = retryQueue.shift();
@@ -1930,13 +2005,20 @@ export async function runSubagent({
           if (rt.backend === 'codex' && preflightHealthCache.get('codex')?.ready === false) continue;
           attempts++;
           try {
-            const rtExec = await resolveNativeAgentBinary(rt.backend === 'codex' ? 'codex' : (normAgent === 'agy' ? 'agy' : 'antigravity'));
+            const rtExec = await resolveNativeAgentBinary(
+              ['codex', 'opencode', 'claude', 'copilot', 'custom'].includes(rt.backend)
+                ? rt.backend
+                : (normAgent === 'agy' ? 'agy' : 'antigravity')
+            );
             const rtArgs = buildTargetCliArgs(rt.backend, rt.model);
+            const rtPromptArgIndex = rt.backend === 'copilot'
+              ? rtArgs.indexOf(hydratedPrompt)
+              : rtArgs.length - 1;
             const rtOutcome = await launchHeadless(
               {
                 executable: rtExec,
                 args: rtArgs,
-                promptArgIndex: rtArgs.length - 1,
+                promptArgIndex: rtPromptArgIndex >= 0 ? rtPromptArgIndex : rtArgs.length - 1,
                 cwd: effectiveCwd,
                 workspace,
                 timeoutMs: timeoutMs ?? 300000,
@@ -1984,6 +2066,16 @@ export async function runSubagent({
               const innerCodex = parseCodexQuotaExhaustedSignal(rtText);
               if (innerCodex.matched) {
                 preflightHealthCache.set('codex', { ready: false, expiresAt: Date.now() + innerCodex.ttlMs, reason: 'codex_usage_limit' });
+              }
+            } else if (rt.backend === 'copilot') {
+              const innerCopilot = parseCopilotQuotaExhaustedSignal(rtText);
+              if (innerCopilot.matched) {
+                preflightHealthCache.set('copilot', { ready: false, expiresAt: Date.now() + innerCopilot.ttlMs, reason: innerCopilot.reason });
+              }
+            } else if (rt.backend === 'opencode') {
+              const innerOpenCode = parseOpenCodeQuotaExhaustedSignal(rtText);
+              if (innerOpenCode.matched) {
+                preflightHealthCache.set('opencode', { ready: false, expiresAt: Date.now() + innerOpenCode.ttlMs, reason: innerOpenCode.reason });
               }
             }
           } catch {}

@@ -1,0 +1,40 @@
+{
+  // Native Web Agent — OpenCode Configuration Template
+  // Copy into ~/.config/opencode/opencode.jsonc (or run `npm run setup:opencode`)
+  // Uses your real logged-in Gemini Web, ChatGPT Web, and DeepSeek Web tabs via local loopback proxy (:8788/v1)
+  "$schema": "https://opencode.ai/config.json",
+  "model": "native-web-agent/gemini-web",
+  "providers": {
+    "native-web-agent": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8788/v1",
+        "apiKey": "nwa-local-loopback"
+      },
+      "models": {
+        "gemini-web": {
+          "name": "Gemini Web (Chat Mode Tab)"
+        },
+        "gemini-web-task": {
+          "name": "Gemini Web (Task Mode Tab)"
+        },
+        "chatgpt-web": {
+          "name": "ChatGPT Web (Logged-In Tab)"
+        },
+        "deepseek-web": {
+          "name": "DeepSeek Web (Standard Tab)"
+        },
+        "deepseek-web-think": {
+          "name": "DeepSeek Web (DeepThink Tab)"
+        }
+      }
+    }
+  },
+  "mcp": {
+    "native-web-agent": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/Users/admin/native-web-agent/acp-entry.mjs"]
+    }
+  }
+}
