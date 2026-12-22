@@ -314,12 +314,16 @@
       return;
     }
     currentAdapter.insertPromptText(editor, job.prompt || '');
-    // Give React/ProseMirror/Quill a brief tick to enable the Send button after input insertion
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    let submitted = currentAdapter.submitComposer(document, editor);
-    if (!submitted) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      submitted = currentAdapter.submitComposer(document, editor);
+    // Give React/ProseMirror/Quill time to enable the Send button after text insertion
+    let submitted = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
+      const btnReady = sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true';
+      if (btnReady || attempt >= 2) {
+        submitted = currentAdapter.submitComposer(document, editor);
+        if (submitted) break;
+      }
     }
     let stableSince = Date.now();
     let previousText = '';

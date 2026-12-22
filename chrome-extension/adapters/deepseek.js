@@ -59,7 +59,7 @@
 
   function isGenerating(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return false;
-    return !!doc.querySelector('button[aria-label*="Stop" i], [role="button"][aria-label*="Stop" i], [class*="streaming-cursor" i], [class*="stop-square" i], [class*="typing-cursor" i]');
+    return !!doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], [role="button"][aria-label*="Stop" i], [role="button"][aria-label*="Dừng" i], [class*="streaming-cursor" i], [class*="stop-square" i], [class*="typing-cursor" i]');
   }
 
   function findPromptEditor(doc) {
@@ -72,7 +72,7 @@
 
   function getSendButton(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return null;
-    return doc.querySelector('button[aria-label*="Send" i], button[type="submit"], [role="button"][aria-label*="Send" i]');
+    return doc.querySelector('button[aria-label*="Send" i], button[aria-label*="Gửi" i], button[type="submit"], [role="button"][aria-label*="Send" i], [role="button"][aria-label*="Gửi" i]');
   }
 
   function insertPromptText(editor, text) {
@@ -94,12 +94,15 @@
 
   function submitComposer(doc, editor) {
     const button = getSendButton(doc);
-    if (button && typeof button.click === 'function') {
+    const enabled = button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true';
+    if (enabled && typeof button.click === 'function') {
       button.click();
       return true;
     }
     if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      try { editor.focus?.(); } catch (_) {}
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       return true;
     }
     return false;

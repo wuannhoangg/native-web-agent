@@ -49,7 +49,7 @@
 
   function isGenerating(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return false;
-    return !!doc.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]');
+    return !!doc.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="Dừng" i]');
   }
 
   function findPromptEditor(doc) {
@@ -59,7 +59,7 @@
 
   function getSendButton(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return null;
-    return doc.querySelector('button[data-testid="send-button"], button[aria-label*="Send prompt" i]');
+    return doc.querySelector('button[data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Gửi" i], form button[type="submit"]');
   }
 
   function insertPromptText(editor, text) {
@@ -68,12 +68,13 @@
 
   function submitComposer(doc, editor) {
     const button = getSendButton(doc);
-    if (button && typeof button.click === 'function') {
+    const enabled = button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true';
+    if (enabled && typeof button.click === 'function') {
       button.click();
       return true;
     }
     if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       return true;
     }
     return false;

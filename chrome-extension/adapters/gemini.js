@@ -57,7 +57,7 @@
 
   function isGenerating(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return false;
-    return !!doc.querySelector('button[aria-label*="Stop" i], .stop-icon, [class*="streaming" i], [class*="spinner" i]');
+    return !!doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], .stop-icon, [class*="streaming" i], [class*="spinner" i]');
   }
 
   function findPromptEditor(doc) {
@@ -68,7 +68,7 @@
   function getSendButton(doc, composerRoot) {
     const scope = composerRoot || doc;
     if (!scope || typeof scope.querySelector !== 'function') return null;
-    return scope.querySelector('button[aria-label*="Send" i], button[type="submit"], [role="button"][aria-label*="Send" i]');
+    return scope.querySelector('button[aria-label*="Send" i], button[aria-label*="Gửi" i], button.send-button, [data-test-id="send-button"], button[type="submit"], [role="button"][aria-label*="Send" i], [role="button"][aria-label*="Gửi" i]');
   }
 
   function insertPromptText(editor, text) {
@@ -76,13 +76,14 @@
   }
 
   function submitComposer(doc, editor) {
-    let button = getSendButton(doc, editor && editor.parentElement ? editor.parentElement : doc);
-    if (button && typeof button.click === 'function') {
+    const button = getSendButton(doc, editor && editor.parentElement ? editor.parentElement : doc) || getSendButton(doc, doc);
+    const enabled = button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true';
+    if (enabled && typeof button.click === 'function') {
       button.click();
       return true;
     }
     if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       return true;
     }
     return false;
