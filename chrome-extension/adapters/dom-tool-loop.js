@@ -401,11 +401,15 @@
         const generatingNow = typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document);
         if (count <= beforeCount) {
           const waitedMs = Date.now() - startedAt;
-          if (!generatingNow && !retriedSubmit && waitedMs > 4000) {
+          const editorText = ((editor.value !== undefined ? editor.value : editor.textContent) || '').trim();
+          const editorStillHasText = editorText.length > 0;
+          // ONLY retry submit if the prompt is genuinely still sitting unsent inside the editor!
+          // Never re-submit when the editor is already empty (would risk clicking Stop on DeepSeek!).
+          if (editorStillHasText && !generatingNow && !retriedSubmit && waitedMs > 3000) {
             retriedSubmit = true;
             currentAdapter.submitComposer(document, editor);
           }
-          if (!generatingNow && waitedMs > 22000) {
+          if (!generatingNow && waitedMs > (editorStillHasText ? 20000 : 55000)) {
             break;
           }
           stableSince = Date.now();
@@ -438,7 +442,8 @@
           stableSince = Date.now();
           continue;
         }
-        if (text.length > 0 && Date.now() - stableSince >= quietMs) break;
+        const effectiveQuietMs = currentAdapter.id === 'deepseek' ? Math.max(quietMs, 1800) : quietMs;
+        if (text.length > 0 && Date.now() - stableSince >= effectiveQuietMs) break;
       }
       const finalResponse = currentAdapter.getResponseContainers(document).length > beforeCount ? latestResponse(document) : null;
       const extracted = finalResponse ? currentAdapter.extractResponse(finalResponse) : { bodyText: '', reasoningText: '' };
