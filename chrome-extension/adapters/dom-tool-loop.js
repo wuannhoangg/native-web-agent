@@ -525,25 +525,32 @@
         if (utils && typeof utils.getEditorText === 'function') return utils.getEditorText(target);
         return String((target.value !== undefined ? target.value : target.textContent) || '').trim();
       };
-      const isSubmissionConfirmed = () => {
+      const isSubmissionConfirmed = (hadTextBeforeClick) => {
         const userNow = typeof currentAdapter.getUserTurns === 'function' ? currentAdapter.getUserTurns(document).length : 0;
         if (userNow > beforeUserTurns) return true;
         const respNow = typeof currentAdapter.getResponseContainers === 'function' ? currentAdapter.getResponseContainers(document) : [];
         if (respNow.length > beforeCount && respNow[respNow.length - 1] !== beforeLastEl) return true;
-        if (readEditorText(editor).length === 0) return true;
+        if (hadTextBeforeClick && readEditorText(editor).length === 0) return true;
         return false;
       };
 
       statusText(`NWA Proxy: inserting prompt (${(job.prompt || '').length} chars)…`);
       currentAdapter.insertPromptText(editor, job.prompt || '');
 
-      // Verified submission loop: NEVER treat a synthetic Enter as submitted unless editor cleared or new turn appeared!
+      // Verified submission loop: NEVER treat a synthetic Enter or an already-empty editor as submitted!
       let submitted = false;
       let lastSendBtnFound = false;
       let lastSendBtnReady = false;
       for (let attempt = 0; attempt < 8; attempt++) {
         await bgSleep(attempt === 0 ? 220 : 320);
         const edNow = currentAdapter.findPromptEditor(document) || editor;
+        let currentLen = readEditorText(edNow).length;
+        if (currentLen === 0 && !isSubmissionConfirmed(false)) {
+          // Editor lost text before we even clicked Send — re-insert it!
+          currentAdapter.insertPromptText(edNow, job.prompt || '');
+          await bgSleep(220);
+          currentLen = readEditorText(edNow).length;
+        }
         const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
         lastSendBtnFound = Boolean(sendBtn);
         lastSendBtnReady = Boolean(sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true');
@@ -552,18 +559,22 @@
         if (!lastSendBtnReady && (attempt === 2 || attempt === 5)) {
           currentAdapter.insertPromptText(edNow, job.prompt || '');
           await bgSleep(250);
+          currentLen = readEditorText(edNow).length;
           const recheckBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
           lastSendBtnFound = Boolean(recheckBtn);
           lastSendBtnReady = Boolean(recheckBtn && !recheckBtn.disabled && recheckBtn.getAttribute?.('aria-disabled') !== 'true');
         }
 
-        if (lastSendBtnReady || attempt >= 4) {
+        if (currentLen > 0 && (lastSendBtnReady || attempt >= 4)) {
           currentAdapter.submitComposer(document, edNow);
           await bgSleep(350);
-          if (isSubmissionConfirmed()) {
+          if (isSubmissionConfirmed(true)) {
             submitted = true;
             break;
           }
+        } else if (isSubmissionConfirmed(false)) {
+          submitted = true;
+          break;
         }
       }
 
