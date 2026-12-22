@@ -1,7 +1,6 @@
-const activeAdapter = globalThis.__NWA_ADAPTERS__?.resolve?.(location.href) || null;
-const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
-
 (function() {
+  const activeAdapter = globalThis.__NWA_ADAPTERS__?.resolve?.(location.href) || null;
+  const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
   const EXT_VERSION = '7.7.4';
   if (ACTIVE_PROVIDER === 'chatgpt' || ACTIVE_PROVIDER === 'deepseek') {
     const domLoop = globalThis.__NWA_DOM_LOOP__;
@@ -9,30 +8,51 @@ const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
       domLoop.setAdapter(activeAdapter);
       domLoop.start({ autoExecute: false });
     }
-    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && !globalThis.__NWA_POPUP_LISTENER_BOUND__) {
+      globalThis.__NWA_POPUP_LISTENER_BOUND__ = true;
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg || msg.target !== 'MCP_POPUP_CONTROL') return false;
+        const loopRef = globalThis.__NWA_DOM_LOOP__ || domLoop;
+        const adapterRef = globalThis.__NWA_ADAPTERS__?.resolve?.(location.href) || activeAdapter;
         if (msg.action === 'status') {
           sendResponse({
             ok: true,
-            active: domLoop ? domLoop.getState().started : false,
-            autoExecute: domLoop ? domLoop.getState().autoExecute : false,
+            version: EXT_VERSION,
+            active: loopRef ? loopRef.getState().started : false,
+            domLoopStarted: loopRef ? loopRef.getState().started : false,
+            autoExecute: loopRef ? loopRef.getState().autoExecute : false,
             provider: ACTIVE_PROVIDER,
-            mode: activeAdapter?.detectUiMode?.(location.href, document) || 'dom_loop',
+            mode: adapterRef?.detectUiMode?.(location.href, document) || 'dom_loop',
+            activeModel: adapterRef?.detectActiveModel?.(document) || '',
             attachedCards: []
           });
+        } else if (msg.action === 'wake_proxy') {
+          if (loopRef) {
+            loopRef.setAdapter(adapterRef);
+            loopRef.wake?.();
+          }
+          sendResponse({
+            ok: true,
+            version: EXT_VERSION,
+            provider: ACTIVE_PROVIDER,
+            domLoopStarted: Boolean(loopRef && loopRef.getState().started),
+            convId: adapterRef?.getConversationId?.(location.href) || 'root',
+            mode: adapterRef?.detectUiMode?.(location.href, document) || 'dom_loop',
+            activeModel: adapterRef?.detectActiveModel?.(document) || '',
+            generating: Boolean(adapterRef?.isGenerating?.(document))
+          });
         } else if (msg.action === 'pause') {
-          domLoop?.stop();
+          loopRef?.stop();
           sendResponse({ ok: true, active: false });
         } else if (msg.action === 'resume') {
-          domLoop?.start({ autoExecute: domLoop?.getState().autoExecute || false });
+          loopRef?.start({ autoExecute: loopRef?.getState().autoExecute || false });
           sendResponse({ ok: true, active: true });
         } else if (msg.action === 'inject_tools') {
-          domLoop?.injectToolSystemPrompt().then(sendResponse).catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+          loopRef?.injectToolSystemPrompt().then(sendResponse).catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
           return true;
         } else if (msg.action === 'toggle_auto_exec') {
-          const next = !domLoop?.getState().autoExecute;
-          domLoop?.setAutoExecute(next);
+          const next = !loopRef?.getState().autoExecute;
+          loopRef?.setAutoExecute(next);
           sendResponse({ ok: true, autoExecute: next });
         } else if (msg.action === 'purge_memory') {
           sendResponse({ ok: true, purged: 0 });
@@ -8708,6 +8728,7 @@ const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
         sendResponse({
           ok: true,
           active: active(),
+          domLoopStarted: Boolean(globalThis.__NWA_DOM_LOOP__?.getState?.().started),
           version: EXT_VERSION,
           connectors: detectActiveConnectors(),
           approvedCount,
@@ -8715,6 +8736,26 @@ const ACTIVE_PROVIDER = activeAdapter?.id || 'gemini';
           generating: generating(),
           hasEditor: Boolean(ed),
           attachedCards: ed ? getEditorMentionCards(ed).map(c => canonicalConnectorLabel(c.textContent)) : []
+        });
+        return false;
+      }
+      if (msg.action === 'wake_proxy') {
+        if (globalThis.__NWA_DOM_LOOP__) {
+          globalThis.__NWA_DOM_LOOP__.setAdapter(activeAdapter);
+          globalThis.__NWA_DOM_LOOP__.wake?.();
+        }
+        if (!bgPort) {
+          try { connectBackgroundKeepalive(); } catch {}
+        }
+        sendResponse({
+          ok: true,
+          version: EXT_VERSION,
+          provider: 'gemini',
+          domLoopStarted: Boolean(globalThis.__NWA_DOM_LOOP__?.getState?.().started),
+          convId: activeAdapter?.getConversationId?.(location.href) || 'root',
+          mode: activeAdapter?.detectUiMode?.(location.href, document) || 'chat',
+          activeModel: activeAdapter?.detectActiveModel?.(document) || '',
+          generating: generating()
         });
         return false;
       }

@@ -115,6 +115,18 @@ test('nwa-subagent auto picks online model and fails over cleanly, plus count_to
     assert.equal(out.ok, true);
     assert.equal(out.model, 'chatgpt-web');
     assert.equal(out.reply, 'SUBAGENT_OK');
+
+    // 3. /api/web-proxy/heartbeat registers tab online without claiming jobs
+    const hb = await fetch(`${baseUrl}/api/web-proxy/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'gemini', tabId: 'gem-hb-1', mode: 'chat', activeModel: 'heli' })
+    }).then(r => r.json());
+    assert.equal(hb.ok, true);
+    const models = await fetch(`${baseUrl}/v1/models`).then(r => r.json());
+    const gem = models.data.find(m => m.id === 'gemini-web');
+    assert.equal(gem.online, true);
+    assert.deepEqual(gem.detectedModels, ['heli']);
   } finally {
     await new Promise(r => server.close(r));
   }

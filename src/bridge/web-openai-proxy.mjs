@@ -426,12 +426,13 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         return sendJson(res, 200, broker.claimNextJob({ provider, tabId, convId, mode, activeModel }));
       }
 
-      if (req.method === 'POST' && ['/api/web-proxy/chunk', '/api/web-proxy/complete'].includes(pathname)) {
+      if (req.method === 'POST' && ['/api/web-proxy/chunk', '/api/web-proxy/complete', '/api/web-proxy/heartbeat'].includes(pathname)) {
         const remote = req.socket?.remoteAddress || '';
         if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
           return sendJson(res, 403, { error: { message: 'Extension endpoints are loopback-only', type: 'forbidden' } });
         }
         const body = await readJson(req);
+        if (pathname.endsWith('/heartbeat')) return sendJson(res, 200, broker.registerTabHeartbeat(body));
         if (pathname.endsWith('/chunk')) return sendJson(res, 200, broker.pushJobChunk(body));
         return sendJson(res, 200, broker.completeJob(body));
       }

@@ -10,6 +10,53 @@ const SUPPORTED_PROVIDER_ORIGINS = [
   'https://chat.deepseek.com/'
 ];
 
+const ALL_CONTENT_SCRIPTS = [
+  'adapters/base.js',
+  'adapters/gemini.js',
+  'adapters/chatgpt.js',
+  'adapters/deepseek.js',
+  'adapters/dom-tool-loop.js',
+  'content.js'
+];
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
+  try {
+    return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
+function sendTabMessageWithTimeout(tabId, message, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
+      resolve(val);
+    };
+    const t = setTimeout(() => done(null), timeoutMs);
+    try {
+      chrome.tabs.sendMessage(tabId, message, (resp) => {
+        if (chrome.runtime.lastError) done(null);
+        else done(resp || null);
+      });
+    } catch {
+      done(null);
+    }
+  });
+}
+
+function protectTabFromSleeping(tabId) {
+  if (!tabId || !chrome.tabs?.update) return;
+  try {
+    chrome.tabs.update(tabId, { autoDiscardable: false }).catch?.(() => {});
+  } catch {}
+}
+
 function detectProviderFromUrl(url) {
   try {
     const u = new URL(String(url || ''));
@@ -656,51 +703,78 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === 'NWA_DOM_TOOL_EXEC') {
     const p = message.payload || {};
-    fetch('http://127.0.0.1:8788/api/dom-tool/execute', {
+    fetchWithTimeout('http://127.0.0.1:8788/api/dom-tool/execute', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
       body: JSON.stringify({ provider: p.provider, convId: p.convId, tool: p.tool, arguments: p.arguments })
-    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, result: null, error: err?.message || String(err) }));
+    }, 30000).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, result: null, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'NWA_DOM_TOOL_SCHEMA') {
     const provider = encodeURIComponent(message.provider || message.payload?.provider || '');
-    fetch(`http://127.0.0.1:8788/api/dom-tool/schema?provider=${provider}`, { cache: 'no-store' })
+    fetchWithTimeout(`http://127.0.0.1:8788/api/dom-tool/schema?provider=${provider}`, { cache: 'no-store' }, 6000)
       .then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, tools: [], prompt: '', error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'NWA_DOM_TOOL_UNDO') {
     const p = message.payload || {};
-    fetch('http://127.0.0.1:8788/api/autopilot/undo', {
+    fetchWithTimeout('http://127.0.0.1:8788/api/autopilot/undo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
       body: JSON.stringify({ conversationId: p.convId, mode: 'conversation_safe' })
-    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    }, 8000).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (message.type === 'NWA_WEB_PROXY_HEARTBEAT') {
+    if (sender?.tab?.id) protectTabFromSleeping(sender.tab.id);
+    fetchWithTimeout('http://127.0.0.1:8788/api/web-proxy/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        provider: message.provider || detectProviderFromUrl(sender?.tab?.url || ''),
+        tabId: String(message.tabId ?? sender?.tab?.id ?? ''),
+        convId: message.convId || '',
+        mode: message.mode || '',
+        activeModel: message.activeModel || '',
+        generating: Boolean(message.generating),
+        url: sender?.tab?.url || '',
+        title: sender?.tab?.title || ''
+      })
+    }, 5000).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'NWA_WEB_PROXY_NEXT') {
+    if (sender?.tab?.id) protectTabFromSleeping(sender.tab.id);
     const provider = encodeURIComponent(message.provider || message.payload?.provider || '');
     const tabId = encodeURIComponent(String(message.tabId ?? sender?.tab?.id ?? ''));
     const convId = encodeURIComponent(message.convId || message.payload?.convId || '');
     const mode = encodeURIComponent(message.mode || message.payload?.mode || '');
     const activeModel = encodeURIComponent(message.activeModel || message.payload?.activeModel || '');
-    fetch(`http://127.0.0.1:8788/api/web-proxy/next?provider=${provider}&tabId=${tabId}&convId=${convId}&mode=${mode}&activeModel=${activeModel}`, { cache: 'no-store' })
+    fetchWithTimeout(`http://127.0.0.1:8788/api/web-proxy/next?provider=${provider}&tabId=${tabId}&convId=${convId}&mode=${mode}&activeModel=${activeModel}`, { cache: 'no-store' }, 5000)
       .then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, job: null, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'NWA_WEB_PROXY_CHUNK') {
-    fetch('http://127.0.0.1:8788/api/web-proxy/chunk', {
+    fetchWithTimeout('http://127.0.0.1:8788/api/web-proxy/chunk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify({ jobId: message.jobId, delta: message.delta, reasoningDelta: message.reasoningDelta, text: message.text })
-    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+      body: JSON.stringify({
+        jobId: message.jobId,
+        delta: message.delta,
+        reasoningDelta: message.reasoningDelta,
+        text: message.text,
+        provider: message.provider || '',
+        tabId: String(message.tabId ?? sender?.tab?.id ?? '')
+      })
+    }, 5000).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'NWA_WEB_PROXY_COMPLETE') {
-    fetch('http://127.0.0.1:8788/api/web-proxy/complete', {
+    fetchWithTimeout('http://127.0.0.1:8788/api/web-proxy/complete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
@@ -715,7 +789,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tabId: message.tabId ?? sender?.tab?.id ?? null,
         convId: message.convId || ''
       })
-    }).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    }, 8000).then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
   if (message.type === 'MCP_ACK_NUDGE') {
@@ -995,24 +1069,72 @@ async function injectAllOpenGeminiTabs() {
       if (!tab?.id) continue;
       if (seen.has(tab.id)) continue;
       seen.add(tab.id);
+      protectTabFromSleeping(tab.id);
       if (tab.active && detectProviderFromUrl(tab.url) === 'gemini') {
         const reloaded = await healBlankOrDeadGeminiTab(tab.id);
         if (reloaded) continue;
       }
       injectMainWorldAlwaysVisible(tab.id);
       let alreadyCurrent = false;
-      try {
-        const st = await chrome.tabs.sendMessage(tab.id, { target: 'MCP_POPUP_CONTROL', action: 'status' });
-        if (st?.ok && (st.version === '7.7.4' || st.version === chrome.runtime.getManifest?.()?.version)) alreadyCurrent = true;
-      } catch {}
+      const st = await sendTabMessageWithTimeout(tab.id, { target: 'MCP_POPUP_CONTROL', action: 'wake_proxy' }, 2500);
+      if (st?.ok && st.domLoopStarted) alreadyCurrent = true;
       if (!alreadyCurrent) {
-        chrome.scripting.executeScript({
+        await chrome.scripting.executeScript({
           target: { tabId: tab.id },
-          files: ['content.js']
+          files: ALL_CONTENT_SCRIPTS
         }).catch(() => {});
       }
     }
   } catch {}
+}
+
+let webProxySuperviseInFlight = false;
+async function superviseWebProxyTabs() {
+  if (webProxySuperviseInFlight || !chrome.tabs?.query) return;
+  webProxySuperviseInFlight = true;
+  try {
+    const tabs = [];
+    for (const origin of SUPPORTED_PROVIDER_ORIGINS) {
+      tabs.push(...(await chrome.tabs.query({ url: origin + '*' }).catch(() => [])));
+    }
+    const seen = new Set();
+    for (const tab of tabs || []) {
+      if (!tab?.id || seen.has(tab.id)) continue;
+      seen.add(tab.id);
+      const provider = detectProviderFromUrl(tab.url);
+      if (!provider) continue;
+      protectTabFromSleeping(tab.id);
+      if (tab.discarded) continue;
+      const wakeResp = await sendTabMessageWithTimeout(tab.id, { target: 'MCP_POPUP_CONTROL', action: 'wake_proxy' }, 2500);
+      if (wakeResp && wakeResp.ok) {
+        // Also post a direct Service Worker heartbeat so throttled background tabs never lose online status
+        fetchWithTimeout('http://127.0.0.1:8788/api/web-proxy/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({
+            provider,
+            tabId: String(tab.id),
+            convId: wakeResp.convId || '',
+            mode: wakeResp.mode || '',
+            activeModel: wakeResp.activeModel || '',
+            generating: Boolean(wakeResp.generating),
+            url: tab.url || '',
+            title: tab.title || ''
+          })
+        }, 4000).catch(() => {});
+        if (!wakeResp.domLoopStarted) {
+          chrome.scripting?.executeScript?.({ target: { tabId: tab.id }, files: ALL_CONTENT_SCRIPTS }).catch(() => {});
+        }
+      } else if (tab.status === 'complete') {
+        // Content script dead or extension was reloaded — auto-reinject all 6 scripts so user never needs F5!
+        injectMainWorldAlwaysVisible(tab.id);
+        chrome.scripting?.executeScript?.({ target: { tabId: tab.id }, files: ALL_CONTENT_SCRIPTS }).catch(() => {});
+      }
+    }
+  } catch {} finally {
+    webProxySuperviseInFlight = false;
+  }
 }
 
 chrome.tabs?.onActivated?.addListener(({ tabId }) => {
@@ -1194,7 +1316,7 @@ async function superviseScheduledWakeups() {
         if (healed) continue;
         if (!tabHasLiveKeepalivePort(matchedTab.id)) {
           injectMainWorldAlwaysVisible(matchedTab.id);
-          chrome.scripting?.executeScript?.({ target: { tabId: matchedTab.id }, files: ['content.js'] }).catch(() => {});
+          chrome.scripting?.executeScript?.({ target: { tabId: matchedTab.id }, files: ALL_CONTENT_SCRIPTS }).catch(() => {});
         } else {
           for (const port of [...activePorts]) {
             if (port?.sender?.tab?.id === matchedTab.id) {
@@ -1222,6 +1344,7 @@ async function superviseScheduledWakeups() {
 
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm?.name === SCHEDULE_ALARM_NAME) {
+    void superviseWebProxyTabs();
     void superviseScheduledWakeups();
   } else if (alarm?.name === MEMORY_GUARD_ALARM_NAME) {
     void cleanseBrowserMemory({ aggressive: false, reason: 'periodic_guard' });
@@ -1229,13 +1352,17 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 });
 
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo?.status === 'complete' && isSupportedProviderUrl(tab?.url)) {
+    protectTabFromSleeping(tabId);
+  }
   if (changeInfo?.status === 'complete' && newlyOpenedScheduleTabIds.has(tabId)) {
     newlyOpenedScheduleTabIds.delete(tabId);
     if (isSupportedProviderUrl(tab?.url)) {
       if (detectProviderFromUrl(tab.url) === 'gemini') injectMainWorldAlwaysVisible(tabId);
-      chrome.scripting?.executeScript?.({ target: { tabId }, files: ['content.js'] }).catch(() => {});
+      chrome.scripting?.executeScript?.({ target: { tabId }, files: ALL_CONTENT_SCRIPTS }).catch(() => {});
     }
   }
 });
 
 ensureScheduleWakeAlarm();
+void superviseWebProxyTabs();

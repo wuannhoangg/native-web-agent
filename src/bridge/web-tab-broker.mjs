@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { SUPPORTED_WEB_PROVIDERS } from './provider-profiles.mjs';
 
-const TAB_TTL_MS = 30000;
+const TAB_TTL_MS = Number(process.env.NWA_TAB_TTL_MS || 90000);
 
 const MAX_TOOL_RESULT_CHARS = Number(process.env.NWA_MAX_TOOL_RESULT_CHARS || 8000);
 const DEFAULT_AUTO_NEW_CHAT_TURNS = Number(process.env.NWA_AUTO_NEW_CHAT_TURNS || 16);
@@ -434,6 +434,9 @@ export function createWebTabBroker({
     if (job) {
       if (tabId) job.tabId = String(tabId);
       if (convId) job.convId = String(convId);
+      if (job.provider && job.tabId) {
+        registerTabHeartbeat({ provider: job.provider, tabId: job.tabId, convId: job.convId || '', mode: job.mode || '', generating: false });
+      }
     }
     if (finalError || errorCode || humanInterventionRequired) {
       stats.failed++;

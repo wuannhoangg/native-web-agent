@@ -12,6 +12,13 @@
   let quietMs = 1200;
   let retryNudges = new Map();
   let activeProxyJob = null;
+  let activeProxyStartedAt = 0;
+  let pollInFlight = false;
+  let contextInvalidated = false;
+  let lastHeartbeatAt = 0;
+  let portConnectedAt = 0;
+  let reconnectTimer = null;
+  let listenersBound = false;
   let badge = null;
   let statusBanner = null;
   let tabId = null;
@@ -19,13 +26,40 @@
   let bgDelaySeq = 0;
   const bgDelayWaiters = new Map();
 
-  function ensureKeepalivePort() {
-    if (keepalivePort) return keepalivePort;
+  function isInvalidatedError(err) {
+    return /Extension context invalidated/i.test(String(err || ''));
+  }
+
+  function handleContextInvalidated() {
+    if (contextInvalidated) return;
+    contextInvalidated = true;
+    stop();
+    statusText('NWA DOM Loop: extension reloaded (re-attaching…)');
+  }
+
+  function ensureKeepalivePort(forceReconnect) {
+    if (contextInvalidated) return null;
+    if (keepalivePort && !forceReconnect) {
+      // Proactively rotate the MV3 port every 4 minutes before Chromium's 5-minute idle kill
+      if (portConnectedAt && (Date.now() - portConnectedAt) < 240000) {
+        return keepalivePort;
+      }
+      try { keepalivePort.disconnect(); } catch (_) {}
+      keepalivePort = null;
+    } else if (keepalivePort && forceReconnect) {
+      try { keepalivePort.disconnect(); } catch (_) {}
+      keepalivePort = null;
+    }
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.connect === 'function') {
+        if (!chrome.runtime.id) {
+          handleContextInvalidated();
+          return null;
+        }
         const port = chrome.runtime.connect({ name: 'mcp-autopilot-keepalive' });
+        portConnectedAt = Date.now();
         port.onMessage.addListener((msg) => {
-          if (!msg) return;
+          if (!msg || contextInvalidated) return;
           if (msg.type === 'MCP_BG_DELAY_DONE' && bgDelayWaiters.has(msg.id)) {
             const resolve = bgDelayWaiters.get(msg.id);
             bgDelayWaiters.delete(msg.id);
@@ -36,19 +70,34 @@
           }
         });
         port.onDisconnect.addListener(() => {
+          const lastErr = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError ? chrome.runtime.lastError.message : '';
           keepalivePort = null;
+          portConnectedAt = 0;
           for (const [, resolve] of bgDelayWaiters) resolve();
           bgDelayWaiters.clear();
-          if (started) setTimeout(ensureKeepalivePort, 1500);
+          if (isInvalidatedError(lastErr) || (typeof chrome !== 'undefined' && chrome.runtime && !chrome.runtime.id)) {
+            handleContextInvalidated();
+            return;
+          }
+          if (started && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (started && !contextInvalidated) ensureKeepalivePort(false);
+            }, 1000);
+          }
         });
         keepalivePort = port;
       }
-    } catch (_) { keepalivePort = null; }
+    } catch (err) {
+      keepalivePort = null;
+      portConnectedAt = 0;
+      if (isInvalidatedError(err)) handleContextInvalidated();
+    }
     return keepalivePort;
   }
 
   function bgSleep(ms) {
-    const port = ensureKeepalivePort();
+    const port = ensureKeepalivePort(false);
     if (port) {
       return new Promise((resolve) => {
         const id = ++bgDelaySeq;
@@ -82,21 +131,62 @@
     return adapter;
   }
 
-  function sendRuntimeMessage(message) {
+  function sendRuntimeMessage(message, timeoutMs) {
+    if (contextInvalidated) return Promise.resolve({ ok: false, error: 'Extension context invalidated' });
+    const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 8000;
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (timerId) clearTimeout(timerId);
+        resolve(val);
+      };
+      const timerId = setTimeout(() => {
+        done({ ok: false, error: 'runtime_message_timeout' });
+      }, limit);
       try {
         if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+          if (chrome.runtime.id === undefined && typeof chrome.runtime.connect === 'function') {
+            handleContextInvalidated();
+            done({ ok: false, error: 'Extension context invalidated' });
+            return;
+          }
           chrome.runtime.sendMessage(message, (response) => {
-            if (typeof chrome.runtime.lastError !== 'undefined') resolve(response);
-            else resolve(response);
+            const lastErr = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError ? chrome.runtime.lastError.message : '';
+            if (lastErr) {
+              if (isInvalidatedError(lastErr)) handleContextInvalidated();
+              done(response || { ok: false, error: lastErr });
+            } else {
+              done(response);
+            }
           });
         } else {
-          resolve({ ok: false, error: 'Runtime messaging unavailable' });
+          done({ ok: false, error: 'Runtime messaging unavailable' });
         }
       } catch (error) {
-        resolve({ ok: false, error: String(error) });
+        if (isInvalidatedError(error)) handleContextInvalidated();
+        done({ ok: false, error: String(error) });
       }
     });
+  }
+
+  async function sendHeartbeat(generating, force) {
+    if (contextInvalidated) return { ok: false };
+    const nowMs = Date.now();
+    if (!force && (nowMs - lastHeartbeatAt) < 10000) return { ok: true, throttled: true };
+    const currentAdapter = resolveAdapter();
+    if (!currentAdapter || typeof document === 'undefined') return { ok: false };
+    lastHeartbeatAt = nowMs;
+    return sendRuntimeMessage({
+      type: 'NWA_WEB_PROXY_HEARTBEAT',
+      provider: currentAdapter.id,
+      tabId,
+      convId: getConvId(),
+      mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+      activeModel: currentAdapter.detectActiveModel ? currentAdapter.detectActiveModel(document) : '',
+      generating: Boolean(generating)
+    }, 5000);
   }
 
   function latestResponse(doc) {
@@ -328,92 +418,119 @@
   }
 
   async function pollProxy() {
-    if (activeProxyJob) return;
+    if (contextInvalidated) return;
+    // Stuck-job watchdog: never let activeProxyJob stay stuck forever
+    if (activeProxyJob && activeProxyStartedAt && (Date.now() - activeProxyStartedAt) > 120000) {
+      activeProxyJob = null;
+      activeProxyStartedAt = 0;
+    }
+    if (activeProxyJob) {
+      // Keep tab registered online while a long job is running
+      void sendHeartbeat(true, false);
+      return;
+    }
+    if (pollInFlight) return;
     const currentAdapter = resolveAdapter();
     if (!currentAdapter || typeof document === 'undefined') return;
-    const requested = await sendRuntimeMessage({
-      type: 'NWA_WEB_PROXY_NEXT',
-      provider: currentAdapter.id,
-      tabId,
-      convId: getConvId(),
-      mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
-      activeModel: currentAdapter.detectActiveModel ? currentAdapter.detectActiveModel(document) : ''
-    });
-    const job = requested && requested.job;
-    if (!job) return;
-    activeProxyJob = job;
-    const jobId = job.jobId || job.id;
-    const intervention = utils.detectHumanIntervention(document);
-    if (intervention.required) {
-      showHumanBanner(intervention.reason);
-      await sendRuntimeMessage({
-        type: 'NWA_WEB_PROXY_COMPLETE',
-        humanInterventionRequired: true,
-        jobId,
-        reason: intervention.reason,
-        errorCode: intervention.code,
+    pollInFlight = true;
+    let job = null;
+    try {
+      ensureKeepalivePort(false);
+      const requested = await sendRuntimeMessage({
+        type: 'NWA_WEB_PROXY_NEXT',
+        provider: currentAdapter.id,
         tabId,
         convId: getConvId(),
-        provider: currentAdapter.id,
-        mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop'
-      });
-      activeProxyJob = null;
-      return;
+        mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+        activeModel: currentAdapter.detectActiveModel ? currentAdapter.detectActiveModel(document) : ''
+      }, 6000);
+      if (requested && requested.ok !== false) {
+        lastHeartbeatAt = Date.now();
+      }
+      job = requested && requested.job;
+    } finally {
+      pollInFlight = false;
     }
-    if (job.startNewChat && typeof currentAdapter.startNewChat === 'function') {
-      statusText(`NWA Proxy: rotating to fresh ${currentAdapter.id} chat…`);
-      const rotated = currentAdapter.startNewChat(document);
-      if (rotated) {
-        for (let w = 0; w < 10; w++) {
-          await bgSleep(280);
-          const edNow = currentAdapter.findPromptEditor(document);
-          const respNow = typeof currentAdapter.getResponseContainers === 'function' ? currentAdapter.getResponseContainers(document).length : 0;
-          if (edNow && respNow === 0) break;
+    if (!job) return;
+    activeProxyJob = job;
+    activeProxyStartedAt = Date.now();
+    const jobId = job.jobId || job.id;
+    let completedSent = false;
+    try {
+      const intervention = utils.detectHumanIntervention(document);
+      if (intervention.required) {
+        showHumanBanner(intervention.reason);
+        completedSent = true;
+        await sendRuntimeMessage({
+          type: 'NWA_WEB_PROXY_COMPLETE',
+          humanInterventionRequired: true,
+          jobId,
+          reason: intervention.reason,
+          errorCode: intervention.code,
+          tabId,
+          convId: getConvId(),
+          provider: currentAdapter.id,
+          mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop'
+        });
+        return;
+      }
+      if (job.startNewChat && typeof currentAdapter.startNewChat === 'function') {
+        statusText(`NWA Proxy: rotating to fresh ${currentAdapter.id} chat…`);
+        const rotated = currentAdapter.startNewChat(document);
+        if (rotated) {
+          for (let w = 0; w < 10; w++) {
+            await bgSleep(280);
+            const edNow = currentAdapter.findPromptEditor(document);
+            const respNow = typeof currentAdapter.getResponseContainers === 'function' ? currentAdapter.getResponseContainers(document).length : 0;
+            if (edNow && respNow === 0) break;
+          }
         }
       }
-    }
-    if ((job.modelTier || job.thinkingLevel || job.uiMode) && typeof currentAdapter.selectModelAndThinking === 'function') {
-      statusText(`NWA Proxy: selecting ${job.modelTier || currentAdapter.id}${job.thinkingLevel ? ` (${job.thinkingLevel})` : ''}…`);
-      await currentAdapter.selectModelAndThinking(document, {
-        modelTier: job.modelTier || '',
-        thinkingLevel: job.thinkingLevel || '',
-        uiMode: job.uiMode || '',
-        sleepFn: bgSleep
-      }).catch(() => {});
-    }
-    const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
-      ? currentAdapter.getResponseContainers(document).length
-      : 0;
-    const editor = currentAdapter.findPromptEditor(document);
-    if (!editor) {
-      await sendRuntimeMessage({ type: 'NWA_WEB_PROXY_COMPLETE', humanInterventionRequired: false, jobId, error: 'Prompt editor not found', errorCode: 'prompt_editor_missing', tabId, convId: getConvId(), provider: currentAdapter.id });
-      activeProxyJob = null;
-      return;
-    }
-    statusText(`NWA Proxy: claimed ${currentAdapter.id} job`);
-    currentAdapter.insertPromptText(editor, job.prompt || '');
-    // Give React/ProseMirror/Quill time to enable the Send button after text insertion (unthrottled via Service Worker)
-    let submitted = false;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await bgSleep(180);
-      const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
-      const btnReady = sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true';
-      if (btnReady || attempt >= 2) {
-        submitted = currentAdapter.submitComposer(document, editor);
-        if (submitted) break;
+      if ((job.modelTier || job.thinkingLevel || job.uiMode) && typeof currentAdapter.selectModelAndThinking === 'function') {
+        statusText(`NWA Proxy: selecting ${job.modelTier || currentAdapter.id}${job.thinkingLevel ? ` (${job.thinkingLevel})` : ''}…`);
+        await currentAdapter.selectModelAndThinking(document, {
+          modelTier: job.modelTier || '',
+          thinkingLevel: job.thinkingLevel || '',
+          uiMode: job.uiMode || '',
+          sleepFn: bgSleep
+        }).catch(() => {});
       }
-    }
-    statusText(submitted ? 'NWA Proxy: sent, waiting reply…' : 'NWA Proxy: submit fallback');
-    let stableSince = Date.now();
-    let previousText = '';
-    let previousReasoningText = '';
-    const startedAt = Date.now();
-    const deadline = startedAt + Math.min(Number(job.timeoutMs) || 75000, 90000);
-    let retriedSubmit = false;
-    try {
+      const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
+        ? currentAdapter.getResponseContainers(document).length
+        : 0;
+      const editor = currentAdapter.findPromptEditor(document);
+      if (!editor) {
+        completedSent = true;
+        await sendRuntimeMessage({ type: 'NWA_WEB_PROXY_COMPLETE', humanInterventionRequired: false, jobId, error: 'Prompt editor not found', errorCode: 'prompt_editor_missing', tabId, convId: getConvId(), provider: currentAdapter.id });
+        return;
+      }
+      statusText(`NWA Proxy: claimed ${currentAdapter.id} job`);
+      currentAdapter.insertPromptText(editor, job.prompt || '');
+      // Give React/ProseMirror/Quill time to enable the Send button after text insertion (unthrottled via Service Worker)
+      let submitted = false;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await bgSleep(180);
+        const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
+        const btnReady = sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true';
+        if (btnReady || attempt >= 2) {
+          submitted = currentAdapter.submitComposer(document, editor);
+          if (submitted) break;
+        }
+      }
+      statusText(submitted ? 'NWA Proxy: sent, waiting reply…' : 'NWA Proxy: submit fallback');
+      let stableSince = Date.now();
+      let previousText = '';
+      let previousReasoningText = '';
+      const startedAt = Date.now();
+      const deadline = startedAt + Math.min(Number(job.timeoutMs) || 75000, 90000);
+      let retriedSubmit = false;
       let intervened = null;
-      while (Date.now() < deadline) {
+      while (Date.now() < deadline && !contextInvalidated) {
         await bgSleep(350);
+        // Periodic heartbeat while generating so the bridge never marks a busy tab offline
+        if ((Date.now() - lastHeartbeatAt) >= 12000) {
+          void sendHeartbeat(true, true);
+        }
         const intervention = utils.detectHumanIntervention(document);
         if (intervention.required) {
           intervened = intervention;
@@ -446,6 +563,7 @@
         const reasoningDelta = reasoningText.slice(previousReasoningText.length);
         if (delta || reasoningDelta) {
           statusText(`NWA Proxy: streaming (${text.length} chars)`);
+          lastHeartbeatAt = Date.now();
           sendRuntimeMessage({
             type: 'NWA_WEB_PROXY_CHUNK',
             jobId: jobId,
@@ -470,6 +588,7 @@
       const finalResponse = currentAdapter.getResponseContainers(document).length > beforeCount ? latestResponse(document) : null;
       const extracted = finalResponse ? currentAdapter.extractResponse(finalResponse) : { bodyText: '', reasoningText: '' };
       statusText(intervened ? 'NWA Proxy: paused (intervention)' : (extracted.bodyText ? 'NWA Proxy: completed!' : 'NWA Proxy: no reply'));
+      completedSent = true;
       await sendRuntimeMessage({
         type: 'NWA_WEB_PROXY_COMPLETE',
         jobId: jobId,
@@ -485,9 +604,40 @@
         tabId,
         convId: getConvId()
       });
+    } catch (err) {
+      statusText(`NWA Proxy: recovered from error`);
+      if (!completedSent) {
+        await sendRuntimeMessage({
+          type: 'NWA_WEB_PROXY_COMPLETE',
+          jobId: jobId,
+          humanInterventionRequired: false,
+          error: err && err.message ? err.message : String(err),
+          errorCode: 'dom_loop_exception',
+          provider: currentAdapter.id,
+          tabId,
+          convId: getConvId()
+        }).catch(() => {});
+      }
     } finally {
       activeProxyJob = null;
+      activeProxyStartedAt = 0;
     }
+  }
+
+  function onVisibilityOrFocus() {
+    if (!started || contextInvalidated) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    ensureKeepalivePort(false);
+    pollProxy().catch(() => {});
+  }
+
+  function wake() {
+    if (contextInvalidated) return { ok: false, invalidated: true };
+    if (!started) start({ autoExecute });
+    ensureKeepalivePort(!keepalivePort);
+    void sendHeartbeat(Boolean(activeProxyJob), true);
+    pollProxy().catch(() => {});
+    return { ok: true, started, activeProxyJob: !!activeProxyJob };
   }
 
   async function injectToolSystemPrompt() {
@@ -508,17 +658,34 @@
       if (Number.isFinite(options.quietMs)) quietMs = Math.max(0, options.quietMs);
       if (Number.isFinite(options.tabId)) tabId = options.tabId;
     }
-    if (started) return getState();
+    if (started && !contextInvalidated) {
+      ensureKeepalivePort(false);
+      return getState();
+    }
+    contextInvalidated = false;
     started = true;
     ensureBadge();
-    ensureKeepalivePort();
+    ensureKeepalivePort(false);
     statusText('NWA DOM Loop: running');
+    if (!listenersBound) {
+      listenersBound = true;
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityOrFocus);
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('focus', onVisibilityOrFocus);
+        window.addEventListener('online', onVisibilityOrFocus);
+      }
+    }
     timer = setInterval(() => {
       if (typeof document !== 'undefined') runDomLoopOnce(document).catch(() => {});
     }, 500);
     proxyTimer = setInterval(() => {
+      if (!keepalivePort && !contextInvalidated) ensureKeepalivePort(false);
       pollProxy().catch(() => {});
     }, 1200);
+    // Fire an immediate poll/heartbeat on boot so the tab appears online right away
+    pollProxy().catch(() => {});
     return getState();
   }
 
@@ -526,8 +693,25 @@
     started = false;
     if (timer) clearInterval(timer);
     if (proxyTimer) clearInterval(proxyTimer);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
     timer = null;
     proxyTimer = null;
+    reconnectTimer = null;
+    if (keepalivePort) {
+      try { keepalivePort.disconnect(); } catch (_) {}
+      keepalivePort = null;
+      portConnectedAt = 0;
+    }
+    if (listenersBound) {
+      listenersBound = false;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onVisibilityOrFocus);
+        window.removeEventListener('online', onVisibilityOrFocus);
+      }
+    }
     statusText('NWA DOM Loop: stopped');
     return getState();
   }
@@ -539,13 +723,17 @@
       autoExecute,
       quietMs,
       processedCallKeys: Array.from(processedCallKeys),
-      activeProxyJob: !!activeProxyJob
+      activeProxyJob: !!activeProxyJob,
+      portConnected: !!keepalivePort,
+      contextInvalidated
     };
   }
 
   return {
     start,
     stop,
+    wake,
+    sendHeartbeat,
     getState,
     injectToolSystemPrompt,
     setAdapter(value) { adapter = value || null; },

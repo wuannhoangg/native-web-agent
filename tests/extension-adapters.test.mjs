@@ -145,15 +145,52 @@ test('DeepSeek conv ID and strict DeepThink fenced tool exclusion', async () => 
   assert.equal(deepseek.detectRateLimitOrBusy({innerText:'Server busy'}).humanInterventionRequired, true);
 });
 
-test('DOM loop exports a clean start, stop and state controller', async () => {
+test('DOM loop exports a clean start, stop, wake and recovers activeProxyJob on pre-submit exceptions', async () => {
   await loadAdapter('dom-tool-loop.js');
   const loop = globalThis.__NWA_DOM_LOOP__;
   assert.ok(loop);
   assert.equal(typeof loop.start, 'function');
   assert.equal(typeof loop.stop, 'function');
+  assert.equal(typeof loop.wake, 'function');
   assert.equal(typeof loop.injectToolSystemPrompt, 'function');
   const state = loop.start({quietMs:100,autoExecute:false});
   assert.equal(state.started, true);
   assert.equal(loop.getState().quietMs, 100);
+
+  // Verify pre-submit thrown errors inside pollProxy ALWAYS release activeProxyJob & report completion
+  const sent = [];
+  const prevChrome = globalThis.chrome;
+  const prevDoc = globalThis.document;
+  try {
+    globalThis.document = { querySelector: () => null, querySelectorAll: () => [], body: { innerText: '' } };
+    globalThis.chrome = {
+      runtime: {
+        id: 'test-ext',
+        sendMessage(msg, cb) {
+          sent.push(msg);
+          if (msg.type === 'NWA_WEB_PROXY_NEXT') cb({ ok: true, job: { jobId: 'job-err-1', prompt: 'hi' } });
+          else cb({ ok: true });
+        }
+      }
+    };
+    loop.setAdapter({
+      id: 'gemini',
+      getConversationId: () => 'c1',
+      detectUiMode: () => 'chat',
+      detectActiveModel: () => 'neon',
+      getResponseContainers: () => [],
+      findPromptEditor: () => { throw new Error('Simulated DOM detach during submit'); }
+    });
+    await loop.pollProxy();
+    assert.equal(loop.getState().activeProxyJob, false);
+    const completedMsg = sent.find((m) => m.type === 'NWA_WEB_PROXY_COMPLETE');
+    assert.ok(completedMsg);
+    assert.equal(completedMsg.jobId, 'job-err-1');
+    assert.equal(completedMsg.errorCode, 'dom_loop_exception');
+  } finally {
+    globalThis.chrome = prevChrome;
+    globalThis.document = prevDoc;
+  }
+
   assert.equal(loop.stop().started, false);
 });

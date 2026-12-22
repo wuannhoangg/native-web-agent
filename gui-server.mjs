@@ -185,7 +185,7 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
       if(serveMcpIcon(route,req,res))return;
       res.setHeader('X-Frame-Options','DENY');
       res.setHeader('Content-Security-Policy',"frame-ancestors 'none'");
-      if(webProxyEnabled&&(route==='/v1/models'||route==='/v1/chat/completions'||route==='/v1/messages'||route==='/v1/messages/count_tokens'||route==='/api/web-proxy/next'||route==='/api/web-proxy/chunk'||route==='/api/web-proxy/complete'||route==='/api/web-proxy/status'||route==='/api/web-proxy/clear')){
+      if(webProxyEnabled&&(route==='/v1/models'||route==='/v1/chat/completions'||route==='/v1/messages'||route==='/v1/messages/count_tokens'||route==='/api/web-proxy/next'||route==='/api/web-proxy/chunk'||route==='/api/web-proxy/complete'||route==='/api/web-proxy/heartbeat'||route==='/api/web-proxy/status'||route==='/api/web-proxy/clear')){
         const remoteAddr=req.socket?.remoteAddress||'';
         if(remoteAddr&&!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remoteAddr))return send(403,{error:'Web proxy is loopback-only'});
         const reqOrigin=req.headers.origin||'';
