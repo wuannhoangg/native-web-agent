@@ -91,10 +91,18 @@
     // For live browser Documents, inspect concrete challenge/toast/login-wall DOM nodes so normal chat
     // messages mentioning words like "cloudflare" or "log in" never false-trigger!
     if (typeof docOrText.querySelector === 'function') {
-      const hasCaptchaDom = Boolean(docOrText.querySelector(
-        'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[src*="captcha"], #cf-turnstile, #challenge-running, .cf-turnstile, [data-testid*="captcha" i]'
-      ));
-      if (hasCaptchaDom) return { required: true, reason: 'Human verification is required', code: 'captcha' };
+      const captchaCandidates = typeof docOrText.querySelectorAll === 'function'
+        ? Array.from(docOrText.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[src*="captcha"], #cf-turnstile, #challenge-running, .cf-turnstile, [data-testid*="captcha" i]'))
+        : [];
+      const hasVisibleCaptcha = captchaCandidates.some((el) => {
+        if (!isVisibleElement(el)) return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = el.getBoundingClientRect();
+          if (r && (r.width < 40 || r.height < 40)) return false;
+        }
+        return true;
+      });
+      if (hasVisibleCaptcha) return { required: true, reason: 'Human verification is required', code: 'captcha' };
       const hasPromptEditor = Boolean(docOrText.querySelector('#prompt-textarea, .ql-editor, textarea#chat-input, [data-test-id*="task-input"] [contenteditable], textarea[placeholder*="DeepSeek" i], textarea[placeholder*="Message" i]'));
       const alertEls = typeof docOrText.querySelectorAll === 'function'
         ? Array.from(docOrText.querySelectorAll('[role="alert"], [role="dialog"], [class*="toast" i], [class*="error-banner" i], [class*="rate-limit" i]'))
@@ -197,23 +205,41 @@
         }
       }
       let inserted = false;
-      if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
-        inserted = document.execCommand('insertText', false, value);
+      // Prefer synthetic ClipboardEvent paste for ProseMirror/Quill (works reliably even in unfocused background tabs)
+      try {
+        if (typeof DataTransfer === 'function' && typeof ClipboardEvent === 'function' && typeof editor.dispatchEvent === 'function') {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', value);
+          const pasteEv = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          editor.dispatchEvent(pasteEv);
+          if ((editor.textContent || '').trim().length > 0) inserted = true;
+        }
+      } catch (_) {}
+      if (!inserted && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+        try {
+          inserted = document.execCommand('insertText', false, value) && (editor.textContent || '').trim().length > 0;
+        } catch (_) { inserted = false; }
       }
       if (!inserted) {
-        if (editor.textContent !== undefined && typeof editor.replaceChildren !== 'function') editor.textContent = value;
-        else {
-          if (typeof document !== 'undefined' && document.createElement) {
-            const paragraph = document.createElement('p');
-            paragraph.textContent = value;
-            if (typeof editor.replaceChildren === 'function') editor.replaceChildren(paragraph);
-            else editor.textContent = value;
-          } else editor.textContent = value;
+        if (typeof document !== 'undefined' && document.createElement && typeof editor.replaceChildren === 'function') {
+          const lines = value.split(/\r?\n/);
+          const nodes = lines.map((line) => {
+            const p = document.createElement('p');
+            p.textContent = line;
+            return p;
+          });
+          editor.replaceChildren(...nodes);
+        } else {
+          editor.textContent = value;
         }
       }
       if (typeof editor.dispatchEvent === 'function') {
-        if (typeof InputEvent === 'function') editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-        else if (typeof Event === 'function') editor.dispatchEvent(new Event('input', { bubbles: true }));
+        if (typeof InputEvent === 'function') {
+          try { editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value })); } catch (_) {}
+          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+        } else if (typeof Event === 'function') {
+          editor.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
       return true;
     } catch (_) {

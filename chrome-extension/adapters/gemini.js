@@ -20,9 +20,13 @@
 
   function detectUiMode(href, doc) {
     if (/\/(?:u\/\d+\/)?tasks?\//i.test(href || '') || /[?&]task=/i.test(href || '')) return 'task';
-    if (doc) {
-      if (typeof doc.querySelector === 'function') {
-        if (doc.querySelector('[data-test-id*="task-"], task-response, [class*="task-response" i], textarea[aria-label*="task" i]')) return 'task';
+    if (doc && typeof doc.querySelector === 'function') {
+      if (doc.querySelector('[data-test-id*="task-"], task-response, [class*="task-response" i], textarea[aria-label*="task" i]')) return 'task';
+      if (typeof doc.querySelectorAll === 'function') {
+        for (const btn of doc.querySelectorAll('button[aria-pressed="true"], button[aria-selected="true"], [role="tab"][aria-selected="true"]')) {
+          const t = (btn.textContent || btn.getAttribute?.('aria-label') || '').trim();
+          if (/^(?:task|tasks|nhiệm vụ)$/i.test(t)) return 'task';
+        }
       }
     }
     return 'chat';
@@ -56,8 +60,17 @@
   }
 
   function isGenerating(doc) {
-    if (!doc || typeof doc.querySelector !== 'function') return false;
-    return !!doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], .stop-icon, [class*="streaming" i], [class*="spinner" i]');
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      if (doc && typeof doc.querySelector === 'function') {
+        return !!doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i], .stop-icon');
+      }
+      return false;
+    }
+    const stops = doc.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i], .stop-icon, [data-test-id="stop-button"]');
+    for (const el of stops) {
+      if (!utils || typeof utils.isVisibleElement !== 'function' || utils.isVisibleElement(el)) return true;
+    }
+    return false;
   }
 
   function findPromptEditor(doc) {

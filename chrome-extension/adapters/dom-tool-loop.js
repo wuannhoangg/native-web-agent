@@ -15,6 +15,61 @@
   let badge = null;
   let statusBanner = null;
   let tabId = null;
+  let keepalivePort = null;
+  let bgDelaySeq = 0;
+  const bgDelayWaiters = new Map();
+
+  function ensureKeepalivePort() {
+    if (keepalivePort) return keepalivePort;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.connect === 'function') {
+        const port = chrome.runtime.connect({ name: 'mcp-autopilot-keepalive' });
+        port.onMessage.addListener((msg) => {
+          if (!msg) return;
+          if (msg.type === 'MCP_BG_DELAY_DONE' && bgDelayWaiters.has(msg.id)) {
+            const resolve = bgDelayWaiters.get(msg.id);
+            bgDelayWaiters.delete(msg.id);
+            resolve();
+          } else if (msg.type === 'MCP_AUTOPILOT_TICK' && started) {
+            pollProxy().catch(() => {});
+            if (typeof document !== 'undefined') runDomLoopOnce(document).catch(() => {});
+          }
+        });
+        port.onDisconnect.addListener(() => {
+          keepalivePort = null;
+          for (const [, resolve] of bgDelayWaiters) resolve();
+          bgDelayWaiters.clear();
+          if (started) setTimeout(ensureKeepalivePort, 1500);
+        });
+        keepalivePort = port;
+      }
+    } catch (_) { keepalivePort = null; }
+    return keepalivePort;
+  }
+
+  function bgSleep(ms) {
+    const port = ensureKeepalivePort();
+    if (port) {
+      return new Promise((resolve) => {
+        const id = ++bgDelaySeq;
+        const fallback = setTimeout(() => {
+          if (bgDelayWaiters.delete(id)) resolve();
+        }, ms + 2500);
+        bgDelayWaiters.set(id, () => {
+          clearTimeout(fallback);
+          resolve();
+        });
+        try {
+          port.postMessage({ type: 'MCP_BG_DELAY', id, ms });
+        } catch (_) {
+          clearTimeout(fallback);
+          bgDelayWaiters.delete(id);
+          setTimeout(resolve, ms);
+        }
+      });
+    }
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
 
   function currentLocation() {
     if (typeof location !== 'undefined') return location.href;
@@ -313,11 +368,12 @@
       activeProxyJob = null;
       return;
     }
+    statusText(`NWA Proxy: claimed ${currentAdapter.id} job`);
     currentAdapter.insertPromptText(editor, job.prompt || '');
-    // Give React/ProseMirror/Quill time to enable the Send button after text insertion
+    // Give React/ProseMirror/Quill time to enable the Send button after text insertion (unthrottled via Service Worker)
     let submitted = false;
     for (let attempt = 0; attempt < 6; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 180));
+      await bgSleep(180);
       const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
       const btnReady = sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true';
       if (btnReady || attempt >= 2) {
@@ -325,64 +381,64 @@
         if (submitted) break;
       }
     }
+    statusText(submitted ? 'NWA Proxy: sent, waiting reply…' : 'NWA Proxy: submit fallback');
     let stableSince = Date.now();
     let previousText = '';
     let previousReasoningText = '';
     const deadline = Date.now() + (job.timeoutMs || 120000);
-    const chunkTimer = setInterval(() => {
-      const response = latestResponse(document);
-      if (!response) return;
-      const extracted = currentAdapter.extractResponse(response);
-      const text = extracted.bodyText || '';
-      const reasoningText = extracted.reasoningText || '';
-      const delta = text.slice(previousText.length);
-      const reasoningDelta = reasoningText.slice(previousReasoningText.length);
-      if (delta || reasoningDelta) {
-        sendRuntimeMessage({
-          type: 'NWA_WEB_PROXY_CHUNK',
-          jobId: jobId,
-          delta,
-          reasoningDelta,
-          text,
-          provider: currentAdapter.id,
-          mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
-          tabId
-        });
-      }
-      previousText = text;
-      previousReasoningText = reasoningText;
-    }, 400);
     try {
       let intervened = null;
       while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await bgSleep(350);
         const intervention = utils.detectHumanIntervention(document);
         if (intervention.required) {
           intervened = intervention;
           break;
         }
+        const count = currentAdapter.getResponseContainers(document).length;
+        if (count <= beforeCount) {
+          stableSince = Date.now();
+          continue;
+        }
+        const response = latestResponse(document);
+        if (!response) continue;
+        const extracted = currentAdapter.extractResponse(response);
+        const text = extracted.bodyText || '';
+        const reasoningText = extracted.reasoningText || '';
+        const delta = text.slice(previousText.length);
+        const reasoningDelta = reasoningText.slice(previousReasoningText.length);
+        if (delta || reasoningDelta) {
+          statusText(`NWA Proxy: streaming (${text.length} chars)`);
+          sendRuntimeMessage({
+            type: 'NWA_WEB_PROXY_CHUNK',
+            jobId: jobId,
+            delta,
+            reasoningDelta,
+            text,
+            provider: currentAdapter.id,
+            mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+            tabId
+          });
+          previousText = text;
+          previousReasoningText = reasoningText;
+          stableSince = Date.now();
+        }
         if (typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document)) {
           stableSince = Date.now();
           continue;
         }
-        const count = currentAdapter.getResponseContainers(document).length;
-        if (count <= beforeCount) continue;
-        const response = latestResponse(document);
-        if (!response) continue;
-        const text = (currentAdapter.extractResponse(response).bodyText || '');
-        if (text !== previousText) {
-          previousText = text;
-          stableSince = Date.now();
-        } else if (Date.now() - stableSince >= quietMs) break;
+        if (text.length > 0 && Date.now() - stableSince >= quietMs) break;
       }
-      const finalResponse = latestResponse(document);
+      const finalResponse = currentAdapter.getResponseContainers(document).length > beforeCount ? latestResponse(document) : null;
       const extracted = finalResponse ? currentAdapter.extractResponse(finalResponse) : { bodyText: '', reasoningText: '' };
+      statusText(intervened ? 'NWA Proxy: paused (intervention)' : (extracted.bodyText ? 'NWA Proxy: completed!' : 'NWA Proxy: no reply'));
       await sendRuntimeMessage({
         type: 'NWA_WEB_PROXY_COMPLETE',
         jobId: jobId,
         humanInterventionRequired: !!intervened,
         reason: intervened ? intervened.reason : '',
         errorCode: intervened ? intervened.code : '',
+        error: !intervened && !extracted.bodyText ? `No reply captured on ${currentAdapter.id} tab (submitted=${submitted})` : '',
         text: extracted.bodyText || '',
         bodyText: extracted.bodyText || '',
         reasoningText: extracted.reasoningText || '',
@@ -392,7 +448,6 @@
         convId: getConvId()
       });
     } finally {
-      clearInterval(chunkTimer);
       activeProxyJob = null;
     }
   }
@@ -418,6 +473,7 @@
     if (started) return getState();
     started = true;
     ensureBadge();
+    ensureKeepalivePort();
     statusText('NWA DOM Loop: running');
     timer = setInterval(() => {
       if (typeof document !== 'undefined') runDomLoopOnce(document).catch(() => {});
