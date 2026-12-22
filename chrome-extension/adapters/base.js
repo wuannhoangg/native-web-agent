@@ -162,6 +162,43 @@
         if (typeof node.remove === 'function') node.remove();
       }
     }
+    // Reconstruct rendered Markdown code blocks (<pre><code>) back into fenced ```lang\n...\n``` blocks
+    // and strip UI toolbar labels like "Copy" / "Download" so tool-call JSON parses cleanly on Gemini, ChatGPT & DeepSeek!
+    try {
+      if (typeof clone.querySelectorAll === 'function') {
+        const pres = Array.from(clone.querySelectorAll('pre'));
+        for (const pre of pres) {
+          const codeEl = typeof pre.querySelector === 'function' ? pre.querySelector('code') : null;
+          const rawCode = (codeEl ? (codeEl.textContent || '') : (pre.textContent || '')).trim();
+          let lang = '';
+          const cls = String((codeEl && codeEl.className) || pre.className || '');
+          const langMatch = cls.match(/language-([a-z0-9_+-]+)/i);
+          if (langMatch) lang = langMatch[1];
+          if (!lang && codeEl) {
+            // Check sibling/parent header banner (e.g. DeepSeek/ChatGPT code-block header "nwa_tool_call Copy Download")
+            const preText = String(pre.textContent || '');
+            const idx = rawCode ? preText.indexOf(rawCode) : -1;
+            const header = (idx > 0 ? preText.slice(0, idx) : '').replace(/\b(?:copy|copied|download|run|wrap|sao chép|tải xuống)\b/gi, ' ').trim();
+            const tok = header.split(/\s+/)[0] || '';
+            if (/^[a-z0-9_+-]{1,32}$/i.test(tok)) lang = tok;
+          }
+          if (!lang && /"tool"\s*:/.test(rawCode) && /"arguments"\s*:/.test(rawCode)) {
+            lang = 'nwa_tool_call';
+          }
+          const fenced = `\n\`\`\`${lang}\n${rawCode}\n\`\`\`\n`;
+          if (typeof pre.replaceWith === 'function') pre.replaceWith(fenced);
+          else pre.textContent = fenced;
+        }
+        // Also inspect standalone code-block wrappers (DeepSeek .md-code-block) where header sits outside <pre>
+        const wrappers = Array.from(clone.querySelectorAll('.md-code-block, [class*="code-block-header" i], [class*="code-header" i]'));
+        for (const w of wrappers) {
+          if (w.matches?.('.md-code-block')) {
+            const banner = typeof w.querySelector === 'function' ? w.querySelector('[class*="code-block-banner" i], [class*="header" i]') : null;
+            if (banner && typeof banner.remove === 'function') banner.remove();
+          }
+        }
+      }
+    } catch (_) {}
     let bodyText = clone.textContent || clone.innerText || '';
     // Lightweight/mock DOM implementations may not automatically mutate
     // clone.textContent when a child is removed, so also remove captured text.

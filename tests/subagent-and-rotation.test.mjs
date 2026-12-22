@@ -61,6 +61,12 @@ test('parseWebResponseToToolCalls supports fallback json blocks for declared too
 
   const ignored = parseWebResponseToToolCalls('```json\n{"id":"c1","tool":"unknown_tool","arguments":{}}\n```', ['read']);
   assert.equal(ignored.length, 0);
+
+  const strippedBackticks = 'nwa_tool_callCopyDownload{"id":"call_1","tool":"read","arguments":{"filePath":"package.json"}}';
+  const parsedBare = parseWebResponseToToolCalls(strippedBackticks, ['read', 'edit']);
+  assert.equal(parsedBare.length, 1);
+  assert.equal(parsedBare[0].function.name, 'read');
+  assert.deepEqual(JSON.parse(parsedBare[0].function.arguments), { filePath: 'package.json' });
 });
 
 test('nwa-subagent auto picks online model and fails over cleanly, plus count_tokens works', async () => {

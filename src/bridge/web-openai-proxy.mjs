@@ -156,6 +156,28 @@ export function parseWebResponseToToolCalls(text, allowedToolNames = null) {
       }
     }
   }
+  // Fallback: if a web UI stripped triple-backticks (e.g. "nwa_tool_callCopyDownload{\"id\":\"call_1\",\"tool\":\"read\",...}")
+  if (calls.length === 0 && /"tool"\s*:\s*"/.test(text) && /"arguments"\s*:\s*\{/.test(text)) {
+    const startIdx = text.indexOf('{');
+    const endIdx = text.lastIndexOf('}');
+    if (startIdx >= 0 && endIdx > startIdx) {
+      try {
+        const parsed = JSON.parse(text.slice(startIdx, endIdx + 1));
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        for (const candidate of items) {
+          const name = candidate?.tool || candidate?.name;
+          if (!name) continue;
+          if (allowedSet && !allowedSet.has(String(name))) continue;
+          const args = candidate?.arguments ?? candidate?.input ?? {};
+          const id = candidate?.id || `call_${calls.length + 1}`;
+          if (!seen.has(id)) {
+            seen.add(id);
+            calls.push({ id: String(id), type: 'function', function: { name: String(name), arguments: JSON.stringify(args ?? {}) } });
+          }
+        }
+      } catch {}
+    }
+  }
   return calls;
 }
 
