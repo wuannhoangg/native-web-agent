@@ -3562,6 +3562,13 @@ export async function createBridge({root,secret,approval=nativeApproval,approval
           isJevGateEnforced,attestSmartDocsDeliverable,jevNotaryUrl,getTrustedVaultDir,
           jevVaultDir,_allowTestJevOrigin,recordTouchedForJev
         });
+      } else if(name==='web_subagent_exec') {
+        const subMod=await import('./nwa-subagent.mjs');
+        const subMode=String(args.mode||'direct').toLowerCase();
+        const out=subMode==='opencode'
+          ? await subMod.runOpenCodeWebSubagent({prompt:args.prompt,model:args.model||'auto',cwd:callRoot,timeoutMs:args.timeoutMs||120000})
+          : await subMod.runDirectWebSubagent({prompt:args.prompt,system:args.system||'',model:args.model||'auto',sessionKey:args.sessionKey||'',newChat:Boolean(args.newChat),timeoutMs:args.timeoutMs||75000});
+        result=text(out);
       } else if(name==='dsh_task_start') {
         if([...tasks.values()].some(t=>t.status==='running')) throw Error('One active DSH task at a time');
         if(tasks.size>=100){const old=[...tasks.entries()].find(([,task])=>task.status!=='running');if(old)tasks.delete(old[0]);}

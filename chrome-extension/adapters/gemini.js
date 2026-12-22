@@ -112,6 +112,27 @@
     return null;
   }
 
+  function startNewChat(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return false;
+    const btn = doc.querySelector(
+      'a[href="/app"], a[href*="/app"][aria-label*="New" i], a[aria-label*="Cuộc trò chuyện mới" i], button[aria-label*="New chat" i], button[aria-label*="Cuộc trò chuyện mới" i], [data-test-id="new-chat-button"]'
+    );
+    if (btn && typeof btn.click === 'function') {
+      btn.click();
+      return true;
+    }
+    if (typeof doc.querySelectorAll === 'function') {
+      for (const el of doc.querySelectorAll('a, button, [role="button"]')) {
+        const t = (el.textContent || el.getAttribute?.('aria-label') || '').trim();
+        if (/^(?:new chat|cuộc trò chuyện mới)$/i.test(t) && typeof el.click === 'function') {
+          el.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   const adapter = {
     id: 'gemini',
     label: 'Gemini Web',
@@ -132,7 +153,8 @@
     getSendButton,
     insertPromptText,
     submitComposer,
-    findAllowTarget
+    findAllowTarget,
+    startNewChat
   };
   return adapter;
 });

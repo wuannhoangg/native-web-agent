@@ -160,6 +160,20 @@
     return { humanInterventionRequired: false, reason: '', code: '' };
   }
 
+  function startNewChat(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+    for (const el of doc.querySelectorAll('a, button, [role="button"], div')) {
+      const t = (el.textContent || el.getAttribute?.('aria-label') || '').trim();
+      if (/^(?:new chat|cuộc trò chuyện mới|开启新对话)$/i.test(t) && typeof el.click === 'function') {
+        if (!el.children || el.children.length <= 3) {
+          el.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   const adapter = {
     id: 'deepseek',
     label: 'DeepSeek Web',
@@ -178,7 +192,8 @@
     getSendButton,
     insertPromptText,
     submitComposer,
-    detectRateLimitOrBusy
+    detectRateLimitOrBusy,
+    startNewChat
   };
   return adapter;
 });

@@ -26,6 +26,7 @@ export function buildNativeWebAgentOpenCodePatch({
         apiKey: 'nwa-local-loopback'
       },
       models: {
+        'web-auto': { name: 'Auto Online Web Tab (Gemini -> ChatGPT -> DeepSeek)' },
         'gemini-web': { name: 'Gemini Web (Chat Mode Tab)' },
         'gemini-web-task': { name: 'Gemini Web (Task Mode Tab)' },
         'chatgpt-web': { name: 'ChatGPT Web (Logged-In Tab)' },

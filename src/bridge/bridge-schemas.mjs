@@ -635,4 +635,14 @@ export const tools=[
   tool('dsh_task_start','Start an owner-approved DSH task',{prompt:str},['prompt'],cmdAnno),
   tool('dsh_task_status','Poll task messages with optional cursor',{taskId:str,cursor:{type:'integer',minimum:0}},['taskId'],readAnno),
   tool('dsh_task_cancel','Cancel task and terminate its process tree',{taskId:str},['taskId'],cmdAnno),
+  tool('web_subagent_exec','Delegate a reasoning or coding subtask to an online logged-in web browser tab (Gemini Web, ChatGPT Web, or DeepSeek Web) via Native Web Agent loopback proxy (:8788/v1) with automatic online-tab failover and optional Auto-New-Chat rotation.',{
+    prompt:str,
+    model:{type:'string',enum:['auto','web-auto','gemini-web','gemini-web-task','chatgpt-web','deepseek-web','deepseek-web-think']},
+    mode:{type:'string',enum:['direct','opencode']},
+    system:str,
+    newChat:{type:'boolean'},
+    sessionKey:str,
+    timeoutMs:{type:'integer',minimum:5000,maximum:300000},
+    workspace:workspaceSchema
+  },['prompt'],cmdAnno),
 ];

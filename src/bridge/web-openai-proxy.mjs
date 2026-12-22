@@ -113,13 +113,18 @@ export function formatOpenAiTurnForWeb(input = {}) {
   return `${protocol}\n\nLOCAL_TOOLS\n${toolSignatures}\n\nTURN\n${transcript}`;
 }
 
-export function parseWebResponseToToolCalls(text) {
+export function parseWebResponseToToolCalls(text, allowedToolNames = null) {
   if (typeof text !== 'string' || !text.trim()) return [];
   const calls = [];
   const seen = new Set();
-  const blockPattern = /```(?:nwa_tool_call|nwa_tool_calls)\s*\n([\s\S]*?)```/gi;
+  const allowedSet = Array.isArray(allowedToolNames) && allowedToolNames.length
+    ? new Set(allowedToolNames.map(n => String(n).trim()).filter(Boolean))
+    : null;
+  const blockPattern = /```(?:nwa_tool_call|nwa_tool_calls|mcp_call|json)\s*\n([\s\S]*?)```/gi;
   let match;
   while ((match = blockPattern.exec(text))) {
+    const langTag = match[0].slice(3).split(/\s/)[0].toLowerCase();
+    const isFallbackJson = langTag === 'json';
     const block = match[1].trim();
     const candidates = [];
     try {
@@ -135,6 +140,11 @@ export function parseWebResponseToToolCalls(text) {
     for (const candidate of candidates) {
       const name = candidate?.tool || candidate?.name || candidate?.function?.name;
       if (!name) continue;
+      if (isFallbackJson) {
+        const hasArgs = candidate?.arguments !== undefined || candidate?.input !== undefined;
+        if (!hasArgs) continue;
+        if (allowedSet && !allowedSet.has(String(name))) continue;
+      }
       let args = candidate?.arguments ?? candidate?.input ?? candidate?.function?.arguments ?? {};
       if (typeof args === 'string') {
         try { args = JSON.parse(args); } catch { args = {}; }
@@ -208,16 +218,22 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
             usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
           });
         }
-        let prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active' });
+        const sessionKey = body.user || body.metadata?.session_id || 'openai-default';
+        const forceNewChat = Boolean(body.new_chat || body.start_new_chat || req.headers['x-nwa-new-chat'] === '1');
+        const rot = typeof broker.shouldRotateChat === 'function'
+          ? broker.shouldRotateChat({ provider: spec.provider, sessionKey, forceNewChat })
+          : { rotate: forceNewChat, reason: '' };
+        let prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: sessionKey });
         if (broker.computeDeltaPrompt) {
           const deltaText = broker.computeDeltaPrompt({
-            sessionKey: body.user || 'openai-default',
+            sessionKey,
             messages: body.messages,
             tools: body.tools,
-            provider: spec.provider
+            provider: spec.provider,
+            forceNewChat: rot.rotate
           });
-          const isContinuation = !String(deltaText || '').startsWith('[NWA_WEB_SESSION ');
-          prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active', deltaPrompt: deltaText, isContinuation });
+          const isContinuation = !rot.rotate && !String(deltaText || '').startsWith('[NWA_WEB_SESSION ');
+          prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: sessionKey, deltaPrompt: deltaText, isContinuation });
         }
 
         let chunks = [];
@@ -239,7 +255,8 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
           provider: spec.provider,
           mode: spec.mode,
           prompt,
-          sessionKey: body.user || 'openai-default',
+          sessionKey,
+          startNewChat: rot.rotate,
           timeoutMs: body.timeoutMs,
           onJobCreated: (id) => { activeJobId = id; },
           onChunk: body.stream ? ({ delta, reasoningDelta }) => {
@@ -253,7 +270,8 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
             }
           } : null
         });
-        const toolCalls = parseWebResponseToToolCalls(result.text);
+        const declaredToolNames = Array.isArray(body.tools) ? body.tools.map(t => t?.name || t?.function?.name).filter(Boolean) : null;
+        const toolCalls = parseWebResponseToToolCalls(result.text, declaredToolNames);
         const now = Math.floor(Date.now() / 1000);
         if (body.stream) {
           if (toolCalls.length) {
@@ -285,18 +303,47 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         return sendJson(res, 200, response);
       }
 
+      if (req.method === 'POST' && pathname === '/v1/messages/count_tokens') {
+        const body = await readJson(req);
+        const approx = Math.max(1, Math.ceil(JSON.stringify(body || {}).length / 4));
+        return sendJson(res, 200, { input_tokens: approx });
+      }
+
       if (req.method === 'POST' && pathname === '/v1/messages') {
         const body = await readJson(req);
         const { system, messages } = extractAnthropicSystemAndMessages(body);
-        const modelId = body.model || 'chatgpt-web';
-        const spec = broker.resolveModelSpec(/(?:gemini|chatgpt|deepseek)/i.test(modelId) ? modelId : 'chatgpt-web');
-        let prompt = formatOpenAiTurnForWeb({ messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider, workspace: body.metadata?.workspace || 'active' });
+        const modelId = body.model || 'web-auto';
+        const spec = broker.resolveModelSpec(/(?:web-auto|auto|gemini|chatgpt|gpt-web|deepseek)/i.test(modelId) ? modelId : 'web-auto');
+        const sessionKey = body.metadata?.session_id || body.metadata?.user_id || 'anthropic-default';
+        const forceNewChat = Boolean(body.new_chat || req.headers['x-nwa-new-chat'] === '1');
+        const rot = typeof broker.shouldRotateChat === 'function'
+          ? broker.shouldRotateChat({ provider: spec.provider, sessionKey, forceNewChat })
+          : { rotate: forceNewChat, reason: '' };
+        const compactSys = system.length > 3500
+          ? `${system.slice(0, 2200)}\n...[system prompt compacted for web tab]...\n${system.slice(-800)}`
+          : system;
+        const allMsgs = compactSys ? [{ role: 'system', content: compactSys }, ...messages] : messages;
+        let prompt = formatOpenAiTurnForWeb({ messages: allMsgs, tools: body.tools, provider: spec.provider, workspace: body.metadata?.workspace || 'active' });
         if (broker.computeDeltaPrompt) {
-          prompt = broker.computeDeltaPrompt({ sessionKey: body.metadata?.user_id || body.metadata?.session_id || 'anthropic-default', messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider });
-          prompt = formatOpenAiTurnForWeb({ messages: [{ role: 'system', content: system }, ...messages], tools: body.tools, provider: spec.provider, deltaPrompt: prompt });
+          const deltaText = broker.computeDeltaPrompt({ sessionKey, messages: allMsgs, tools: body.tools, provider: spec.provider, forceNewChat: rot.rotate });
+          const isContinuation = !rot.rotate && !String(deltaText || '').startsWith('[NWA_WEB_SESSION ');
+          prompt = formatOpenAiTurnForWeb({ messages: allMsgs, tools: body.tools, provider: spec.provider, deltaPrompt: deltaText, isContinuation });
         }
-        const result = await broker.enqueueTurn({ provider: spec.provider, mode: spec.mode, prompt, sessionKey: body.metadata?.user_id || 'anthropic-default' });
-        const toolCalls = parseWebResponseToToolCalls(result.text);
+        let activeJobId = null;
+        res.on('close', () => {
+          if (activeJobId && !res.writableEnded && typeof broker.cancelJob === 'function') broker.cancelJob(activeJobId);
+        });
+        const result = await broker.enqueueTurn({
+          provider: spec.provider,
+          mode: spec.mode,
+          prompt,
+          sessionKey,
+          startNewChat: rot.rotate,
+          timeoutMs: body.timeoutMs,
+          onJobCreated: (id) => { activeJobId = id; }
+        });
+        const declaredToolNames = Array.isArray(body.tools) ? body.tools.map(t => t?.name || t?.function?.name).filter(Boolean) : null;
+        const toolCalls = parseWebResponseToToolCalls(result.text, declaredToolNames);
         const content = [];
         if (!toolCalls.length) content.push({ type: 'text', text: result.text || '' });
         else {
@@ -358,6 +405,15 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         const body = await readJson(req);
         if (pathname.endsWith('/chunk')) return sendJson(res, 200, broker.pushJobChunk(body));
         return sendJson(res, 200, broker.completeJob(body));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/web-proxy/clear') {
+        const remote = req.socket?.remoteAddress || '';
+        if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          return sendJson(res, 403, { error: { message: 'Extension endpoints are loopback-only', type: 'forbidden' } });
+        }
+        const body = await readJson(req).catch(() => ({}));
+        return sendJson(res, 200, typeof broker.clearQueue === 'function' ? broker.clearQueue(body.provider || '') : { ok: true, cleared: 0 });
       }
 
       if (req.method === 'GET' && pathname === '/api/web-proxy/status') {

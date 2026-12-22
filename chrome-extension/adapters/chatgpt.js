@@ -109,6 +109,27 @@
     return null;
   }
 
+  function startNewChat(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return false;
+    const btn = doc.querySelector(
+      'a[data-testid="create-new-chat-button"], button[data-testid="create-new-chat-button"], a[href="/"], button[aria-label*="New chat" i], button[aria-label*="Đoạn chat mới" i]'
+    );
+    if (btn && typeof btn.click === 'function') {
+      btn.click();
+      return true;
+    }
+    if (typeof doc.querySelectorAll === 'function') {
+      for (const el of doc.querySelectorAll('a, button, [role="button"]')) {
+        const t = (el.textContent || el.getAttribute?.('aria-label') || '').trim();
+        if (/^(?:new chat|đoạn chat mới)$/i.test(t) && typeof el.click === 'function') {
+          el.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   const adapter = {
     id: 'chatgpt',
     label: 'ChatGPT Web',
@@ -127,7 +148,8 @@
     getSendButton,
     insertPromptText,
     submitComposer,
-    findAllowTarget
+    findAllowTarget,
+    startNewChat
   };
   return adapter;
 });

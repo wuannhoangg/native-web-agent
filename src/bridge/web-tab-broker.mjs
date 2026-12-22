@@ -3,26 +3,98 @@ import { SUPPORTED_WEB_PROVIDERS } from './provider-profiles.mjs';
 
 const TAB_TTL_MS = 30000;
 
+const MAX_TOOL_RESULT_CHARS = Number(process.env.NWA_MAX_TOOL_RESULT_CHARS || 8000);
+const DEFAULT_AUTO_NEW_CHAT_TURNS = Number(process.env.NWA_AUTO_NEW_CHAT_TURNS || 16);
+const DEFAULT_AUTO_NEW_CHAT_CHARS = Number(process.env.NWA_AUTO_NEW_CHAT_CHARS || 55000);
+
+function truncateMiddle(str, maxLen) {
+  const s = String(str ?? '');
+  if (s.length <= maxLen) return s;
+  const head = Math.floor(maxLen * 0.65);
+  const tail = Math.max(0, maxLen - head - 40);
+  return `${s.slice(0, head)}\n...[truncated ${s.length - head - tail} chars]...\n${s.slice(s.length - tail)}`;
+}
+
 function compactHash(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-function compactMessage(message) {
+export function compactMessage(message) {
   if (!message || typeof message !== 'object') return String(message ?? '');
   const role = message.role || 'message';
+  if (role === 'tool') {
+    const id = String(message.tool_call_id || message.id || '').replace(/"/g, '&quot;');
+    const name = String(message.name || 'tool').replace(/"/g, '&quot;');
+    const body = truncateMiddle(
+      typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? ''),
+      MAX_TOOL_RESULT_CHARS
+    );
+    return `[NWA_TOOL_RESULT id="${id}" tool="${name}" ok=true]\n${body}\n[/NWA_TOOL_RESULT]`;
+  }
+  if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+    const blocks = message.tool_calls.map((tc, idx) => {
+      const fnName = tc?.function?.name || tc?.name || 'tool';
+      let args = tc?.function?.arguments ?? tc?.arguments ?? {};
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch {}
+      }
+      return '```nwa_tool_call\n' + JSON.stringify({ id: tc?.id || `call_${idx + 1}`, tool: fnName, arguments: args }) + '\n```';
+    }).join('\n');
+    const lead = typeof message.content === 'string' && message.content.trim() ? `${message.content.trim()}\n` : '';
+    return `assistant: ${lead}${blocks}`;
+  }
   const content = typeof message.content === 'string'
     ? message.content
     : Array.isArray(message.content)
-      ? message.content.map(part => part?.text || (part?.type === 'tool_use' ? JSON.stringify(part) : '')).filter(Boolean).join('\n')
+      ? message.content.map(part => {
+          if (typeof part === 'string') return part;
+          if (part?.type === 'tool_result') {
+            const id = String(part.tool_use_id || '').replace(/"/g, '&quot;');
+            const body = truncateMiddle(
+              typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? ''),
+              MAX_TOOL_RESULT_CHARS
+            );
+            return `[NWA_TOOL_RESULT id="${id}" ok=${part.is_error ? 'false' : 'true'}]\n${body}\n[/NWA_TOOL_RESULT]`;
+          }
+          if (part?.type === 'tool_use') {
+            return '```nwa_tool_call\n' + JSON.stringify({ id: part.id || 'call_1', tool: part.name || 'tool', arguments: part.input || {} }) + '\n```';
+          }
+          if (part?.text) return part.text;
+          return '';
+        }).filter(Boolean).join('\n')
       : JSON.stringify(message.content ?? '');
   return `${role}: ${content}`;
 }
 
-export function computeDeltaPrompt({ sessionKey, messages = [], tools = [], provider = '' } = {}, state = new Map()) {
+export function buildHandoffPrompt({ sessionKey, messages = [], tools = [], provider = '' } = {}) {
+  const arr = Array.isArray(messages) ? messages : [];
+  const sysMsgs = arr.filter(m => m?.role === 'system');
+  const nonSys = arr.filter(m => m?.role !== 'system');
+  const recentCount = 4;
+  const older = nonSys.length > recentCount ? nonSys.slice(0, nonSys.length - recentCount) : [];
+  const recent = nonSys.slice(-recentCount);
+  const parts = [];
+  for (const s of sysMsgs) parts.push(compactMessage(s));
+  if (older.length > 0) {
+    const summaryLines = older.slice(-12).map((m, idx) => {
+      const txt = compactMessage(m).replace(/\s+/g, ' ').trim();
+      return `${idx + 1}. ${txt.slice(0, 180)}${txt.length > 180 ? '...' : ''}`;
+    });
+    parts.push(`[PREVIOUS_CONVERSATION_SUMMARY (${older.length} earlier turns carried over to fresh chat)]\n${summaryLines.join('\n')}`);
+  }
+  for (const r of recent) parts.push(compactMessage(r));
+  const toolNames = (Array.isArray(tools) ? tools : []).map(tool => tool?.name || tool?.function?.name).filter(Boolean);
+  let out = `[NWA_WEB_SESSION provider="${provider}" session="${String(sessionKey || 'default')}" rotated=true]\n${parts.join('\n\n')}`;
+  if (toolNames.length) out += `\n[AVAILABLE_LOCAL_TOOLS]\n${toolNames.join(', ')}`;
+  return out;
+}
+
+export function computeDeltaPrompt({ sessionKey, messages = [], tools = [], provider = '', forceNewChat = false } = {}, state = new Map()) {
   const key = String(sessionKey || 'default');
   const prefixHash = compactHash(Array.isArray(messages) ? messages.map(compactMessage) : []);
   const previous = state.get(key);
-  const canContinue = previous
+  const canContinue = !forceNewChat
+    && previous
     && previous.provider === provider
     && Array.isArray(messages)
     && messages.length > previous.lastMessageCount
@@ -32,6 +104,8 @@ export function computeDeltaPrompt({ sessionKey, messages = [], tools = [], prov
   if (canContinue) {
     const delta = messages.slice(previous.lastMessageCount);
     prompt = delta.map(compactMessage).join('\n\n');
+  } else if (forceNewChat && Array.isArray(messages) && messages.length > 4) {
+    prompt = buildHandoffPrompt({ sessionKey: key, messages, tools, provider });
   } else {
     const framed = (Array.isArray(messages) ? messages : []).map(compactMessage).join('\n\n');
     const toolNames = (Array.isArray(tools) ? tools : []).map(tool => tool?.name || tool?.function?.name).filter(Boolean);
@@ -52,15 +126,18 @@ export function createWebTabBroker({
   now = () => Date.now(),
   minGapMs = Number(process.env.NWA_WEB_PROXY_MIN_GAP_MS || 1500),
   defaultTimeoutMs = 75000,
-  noTabTimeoutMs = Number(process.env.NWA_WEB_PROXY_NO_TAB_TIMEOUT_MS || 8000)
+  noTabTimeoutMs = Number(process.env.NWA_WEB_PROXY_NO_TAB_TIMEOUT_MS || 8000),
+  maxTurnsBeforeRotate = DEFAULT_AUTO_NEW_CHAT_TURNS,
+  maxCharsBeforeRotate = DEFAULT_AUTO_NEW_CHAT_CHARS
 } = {}) {
   const tabs = new Map();
+  const tabUsage = new Map(); // provider -> { turns, totalChars, lastSessionKey }
   const queue = [];
   const inFlight = new Map();
   const waiters = new Map();
   const sessionState = new Map();
   const lastDispatchAt = new Map();
-  const stats = { dispatched: 0, completed: 0, failed: 0, chunks: 0, cancelled: 0 };
+  const stats = { dispatched: 0, completed: 0, failed: 0, chunks: 0, cancelled: 0, rotations: 0 };
   let sequence = 0;
 
   function purgeTabs() {
@@ -89,6 +166,7 @@ export function createWebTabBroker({
   function listAvailableModels() {
     purgeTabs();
     const specs = [
+      { id: 'web-auto', provider: 'auto', mode: 'chat' },
       { id: 'gemini-web', provider: 'gemini', mode: 'chat' },
       { id: 'gemini-web-task', provider: 'gemini', mode: 'task' },
       { id: 'chatgpt-web', provider: 'chatgpt', mode: 'chat' },
@@ -96,27 +174,86 @@ export function createWebTabBroker({
       { id: 'deepseek-web-think', provider: 'deepseek', mode: 'think' }
     ];
     return specs.map(spec => {
-      const activeTabs = [...tabs.values()].filter(tab => tab.provider === spec.provider
-        && (!spec.mode || spec.mode === 'chat' || tab.mode === spec.mode)).length;
+      const activeTabs = spec.provider === 'auto'
+        ? tabs.size
+        : [...tabs.values()].filter(tab => tab.provider === spec.provider
+            && (!spec.mode || spec.mode === 'chat' || tab.mode === spec.mode)).length;
       return { id: spec.id, object: 'model', owned_by: 'native-web-agent', provider: spec.provider, mode: spec.mode, online: activeTabs > 0, activeTabs };
     });
+  }
+
+  function pickAutoProvider(preferredOrder) {
+    purgeTabs();
+    const order = Array.isArray(preferredOrder) && preferredOrder.length
+      ? preferredOrder
+      : String(process.env.NWA_WEB_SUBAGENT_ORDER || 'gemini,chatgpt,deepseek').split(',').map(s => s.trim().toLowerCase().replace(/-web.*$/, '')).filter(Boolean);
+    for (const p of order) {
+      if (SUPPORTED_WEB_PROVIDERS.includes(p) && [...tabs.values()].some(t => t.provider === p)) {
+        return p;
+      }
+    }
+    const anyTab = [...tabs.values()][0];
+    return anyTab?.provider || 'gemini';
   }
 
   function resolveModelSpec(modelId) {
     const raw = String(modelId || '').trim();
     const id = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+    if (id === 'web-auto' || id === 'auto' || id === 'web') {
+      const picked = pickAutoProvider();
+      return { provider: picked, mode: 'chat', modelId: `${picked}-web`, autoPicked: true };
+    }
     if (id === 'gemini-web-task') return { provider: 'gemini', mode: 'task', modelId: id };
     if (id === 'deepseek-web-think') return { provider: 'deepseek', mode: 'think', modelId: id };
-    if (id === 'chatgpt-web') return { provider: 'chatgpt', mode: 'chat', modelId: id };
+    if (id === 'chatgpt-web' || id === 'gpt-web') return { provider: 'chatgpt', mode: 'chat', modelId: 'chatgpt-web' };
     if (id === 'deepseek-web') return { provider: 'deepseek', mode: 'chat', modelId: id };
     if (id === 'gemini-web') return { provider: 'gemini', mode: 'chat', modelId: id };
     return { provider: 'gemini', mode: 'chat', modelId: id || 'gemini-web' };
   }
 
-  function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, onChunk, onJobCreated } = {}) {
+  function shouldRotateChat({ provider, sessionKey = 'default', forceNewChat = false } = {}) {
+    if (forceNewChat) return { rotate: true, reason: 'explicit_new_chat' };
+    const usage = tabUsage.get(provider);
+    if (!usage || usage.turns === 0) return { rotate: false, reason: '' };
+    if (maxTurnsBeforeRotate > 0 && usage.turns >= maxTurnsBeforeRotate) {
+      return { rotate: true, reason: `turn_limit(${usage.turns}/${maxTurnsBeforeRotate})` };
+    }
+    if (maxCharsBeforeRotate > 0 && usage.totalChars >= maxCharsBeforeRotate) {
+      return { rotate: true, reason: `char_limit(${usage.totalChars}/${maxCharsBeforeRotate})` };
+    }
+    const rotateOnSessionChange = process.env.NWA_AUTO_NEW_CHAT_ON_SESSION_CHANGE !== '0';
+    if (rotateOnSessionChange && sessionKey && sessionKey !== 'openai-default' && sessionKey !== 'anthropic-default' && usage.lastSessionKey && usage.lastSessionKey !== sessionKey) {
+      return { rotate: true, reason: 'session_changed' };
+    }
+    return { rotate: false, reason: '' };
+  }
+
+  function clearQueue(providerFilter = '') {
+    let cleared = 0;
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (!providerFilter || queue[i].provider === providerFilter) {
+        const [item] = queue.splice(i, 1);
+        cancelJob(item.jobId);
+        cleared++;
+      }
+    }
+    for (const [jobId, job] of [...inFlight.entries()]) {
+      if (!providerFilter || job.provider === providerFilter) {
+        cancelJob(jobId);
+        cleared++;
+      }
+    }
+    return { ok: true, cleared };
+  }
+
+  function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, startNewChat = false, onChunk, onJobCreated } = {}) {
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider)) return Promise.reject(Object.assign(new Error(`Unsupported web provider: ${provider}`), { status: 400 }));
     purgeTabs();
     const hasOnlineTab = [...tabs.values()].some(t => t.provider === provider);
+    if (startNewChat) {
+      tabUsage.set(provider, { turns: 0, totalChars: 0, lastSessionKey: String(sessionKey || 'default') });
+      stats.rotations++;
+    }
     return new Promise((resolve, reject) => {
       const jobId = `web-${Date.now().toString(36)}-${++sequence}`;
       const effTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : defaultTimeoutMs;
@@ -126,6 +263,7 @@ export function createWebTabBroker({
         provider,
         mode,
         prompt: String(prompt ?? ''),
+        startNewChat: Boolean(startNewChat),
         sessionKey: String(sessionKey || 'default'),
         conversationHash: String(conversationHash || ''),
         createdAt: now(),
@@ -245,6 +383,14 @@ export function createWebTabBroker({
       waiter.reject(Object.assign(new Error(message), { status, errorCode: errorCode || (status === 503 ? 'human_intervention_required' : 'web_provider_error') }));
     } else {
       stats.completed++;
+      if (job?.provider) {
+        const prev = tabUsage.get(job.provider) || { turns: 0, totalChars: 0, lastSessionKey: '' };
+        tabUsage.set(job.provider, {
+          turns: prev.turns + 1,
+          totalChars: prev.totalChars + (job.prompt?.length || 0) + finalText.length,
+          lastSessionKey: job.sessionKey || prev.lastSessionKey
+        });
+      }
       waiter.resolve({ text: String(finalText || ''), reasoningText: String(reasoningText || '') });
     }
     return { ok: true };
@@ -273,6 +419,7 @@ export function createWebTabBroker({
       inFlightJobs: inFlight.size,
       queue: [...queue],
       inFlight: [...inFlight.values()].map(job => ({ ...job })),
+      tabUsage: Object.fromEntries(tabUsage.entries()),
       stats: { ...stats },
       completed: stats.completed,
       failed: stats.failed
@@ -282,7 +429,10 @@ export function createWebTabBroker({
   return {
     registerTabHeartbeat,
     listAvailableModels,
+    pickAutoProvider,
     resolveModelSpec,
+    shouldRotateChat,
+    clearQueue,
     enqueueTurn,
     claimNextJob,
     pushJobChunk,

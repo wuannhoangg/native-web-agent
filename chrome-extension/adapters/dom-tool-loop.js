@@ -359,6 +359,18 @@
       activeProxyJob = null;
       return;
     }
+    if (job.startNewChat && typeof currentAdapter.startNewChat === 'function') {
+      statusText(`NWA Proxy: rotating to fresh ${currentAdapter.id} chat…`);
+      const rotated = currentAdapter.startNewChat(document);
+      if (rotated) {
+        for (let w = 0; w < 10; w++) {
+          await bgSleep(280);
+          const edNow = currentAdapter.findPromptEditor(document);
+          const respNow = typeof currentAdapter.getResponseContainers === 'function' ? currentAdapter.getResponseContainers(document).length : 0;
+          if (edNow && respNow === 0) break;
+        }
+      }
+    }
     const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
       ? currentAdapter.getResponseContainers(document).length
       : 0;

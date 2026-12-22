@@ -110,11 +110,27 @@ npm run quickstart  # chạy Bridge (:8787) + HQ Dashboard (:8788)
    opencode
    ```
    Sau đó dùng `/models` để chọn:
+   - `native-web-agent/web-auto` *(tự chọn tab web nào đang online theo thứ tự Gemini → ChatGPT → DeepSeek)*
    - `native-web-agent/gemini-web` hoặc `native-web-agent/gemini-web-task`
    - `native-web-agent/chatgpt-web`
    - `native-web-agent/deepseek-web` hoặc `native-web-agent/deepseek-web-think`
 
-*(Muốn dùng thử với **Claude Code** thay vì OpenCode? Đặt `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` và `ANTHROPIC_AUTH_TOKEN=nwa-local-loopback`.)*
+*(Tự động xoay chat mới: khi 1 đoạn chat vượt ngưỡng `NWA_AUTO_NEW_CHAT_TURNS=16` lượt hoặc `NWA_AUTO_NEW_CHAT_CHARS=55000` ký tự, Extension tự bấm `+ New chat` ngay trong tab và bơm lại bản tóm tắt ngữ cảnh để không mất trí nhớ.)*
+
+### Bước 3E — Biến thành Web-Quota Subagent cho mọi Bộ Não (Antigravity, JARVIS, Claude Code)
+
+- **Gọi từ CLI / bất kỳ Agent nào (`nwa-subagent.mjs`):**
+  ```bash
+  npm run subagent -- --model auto --prompt "Tóm tắt cấu trúc repo này"
+  npm run subagent -- --model gemini-web --mode opencode --cwd C:\my-repo --prompt "Sửa lỗi và chạy test"
+  npm run subagent -- --model chatgpt-web --new-chat --json --prompt "Kiểm tra logic hàm X"
+  ```
+- **Gọi qua MCP (`web_subagent_exec`):** Mọi bộ não kết nối MCP (`Antigravity`, `Claude Code`, `OpenCode`) đều có thể gọi trực tiếp tool `web_subagent_exec({ prompt, model: "auto" | "gemini-web" | "chatgpt-web" | "deepseek-web", mode: "direct" | "opencode", newChat: false })`.
+- **Tích hợp điều khiển máy tính với JARVIS (`C:\Users\admin\jarvis`):**
+  - JARVIS hỗ trợ trực tiếp các model web-quota (`web-auto`, `gemini-web`, `chatgpt-web`, `deepseek-web`) với đầy đủ **`desktop_mcp` (màn hình, chuột, bàn phím, cửa sổ, webcam)**, **`browser` MCP**, và **`skills` MCP** qua `ANTHROPIC_BASE_URL=http://127.0.0.1:8788`.
+  - Bạn có thể ra lệnh giọng nói/chữ ngay trên JARVIS: **`"đổi subagent sang gemini web"`**, **`"đổi subagent sang chatgpt web"`**, **`"đổi subagent sang deepseek web"`**, hoặc **`"đổi subagent sang web"`**.
+
+*(Muốn dùng thử với **Claude Code** độc lập? Đặt `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` và `ANTHROPIC_AUTH_TOKEN=nwa-local-loopback`.)*
 
 ---
 
