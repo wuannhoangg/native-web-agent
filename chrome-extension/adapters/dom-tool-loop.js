@@ -336,7 +336,8 @@
       provider: currentAdapter.id,
       tabId,
       convId: getConvId(),
-      mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop'
+      mode: currentAdapter.detectUiMode ? currentAdapter.detectUiMode(currentLocation(), document) : 'dom_loop',
+      activeModel: currentAdapter.detectActiveModel ? currentAdapter.detectActiveModel(document) : ''
     });
     const job = requested && requested.job;
     if (!job) return;
@@ -370,6 +371,15 @@
           if (edNow && respNow === 0) break;
         }
       }
+    }
+    if ((job.modelTier || job.thinkingLevel || job.uiMode) && typeof currentAdapter.selectModelAndThinking === 'function') {
+      statusText(`NWA Proxy: selecting ${job.modelTier || currentAdapter.id}${job.thinkingLevel ? ` (${job.thinkingLevel})` : ''}…`);
+      await currentAdapter.selectModelAndThinking(document, {
+        modelTier: job.modelTier || '',
+        thinkingLevel: job.thinkingLevel || '',
+        uiMode: job.uiMode || '',
+        sleepFn: bgSleep
+      }).catch(() => {});
     }
     const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
       ? currentAdapter.getResponseContainers(document).length

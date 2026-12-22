@@ -27,8 +27,12 @@ export function buildNativeWebAgentOpenCodePatch({
       },
       models: {
         'web-auto': { name: 'Auto Online Web Tab (Gemini -> ChatGPT -> DeepSeek)' },
-        'gemini-web': { name: 'Gemini Web (Chat Mode Tab)' },
-        'gemini-web-task': { name: 'Gemini Web (Task Mode Tab)' },
+        'gemini-web': { name: 'Gemini Web (Current Tab Model)' },
+        'gemini-web-heli': { name: 'Gemini Web — Heli (Fast Daily)' },
+        'gemini-web-neon-low': { name: 'Gemini Web — Neon (Thinking Low)' },
+        'gemini-web-neon-medium': { name: 'Gemini Web — Neon (Thinking Medium)' },
+        'gemini-web-neon-high': { name: 'Gemini Web — Neon (Thinking High)' },
+        'gemini-web-task': { name: 'Gemini Web (Task Mode / Nhiệm vụ)' },
         'chatgpt-web': { name: 'ChatGPT Web (Logged-In Tab)' },
         'deepseek-web': { name: 'DeepSeek Web (Standard Tab)' },
         'deepseek-web-think': { name: 'DeepSeek Web (DeepThink Tab)' }

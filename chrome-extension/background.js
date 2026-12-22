@@ -685,7 +685,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = encodeURIComponent(String(message.tabId ?? sender?.tab?.id ?? ''));
     const convId = encodeURIComponent(message.convId || message.payload?.convId || '');
     const mode = encodeURIComponent(message.mode || message.payload?.mode || '');
-    fetch(`http://127.0.0.1:8788/api/web-proxy/next?provider=${provider}&tabId=${tabId}&convId=${convId}&mode=${mode}`, { cache: 'no-store' })
+    const activeModel = encodeURIComponent(message.activeModel || message.payload?.activeModel || '');
+    fetch(`http://127.0.0.1:8788/api/web-proxy/next?provider=${provider}&tabId=${tabId}&convId=${convId}&mode=${mode}&activeModel=${activeModel}`, { cache: 'no-store' })
       .then(r => r.json()).then(sendResponse).catch(err => sendResponse({ ok: false, job: null, error: err?.message || String(err) }));
     return true;
   }

@@ -16,10 +16,22 @@
           "name": "Auto Online Web Tab (Gemini -> ChatGPT -> DeepSeek)"
         },
         "gemini-web": {
-          "name": "Gemini Web (Chat Mode Tab)"
+          "name": "Gemini Web (Current Tab Model)"
+        },
+        "gemini-web-heli": {
+          "name": "Gemini Web — Heli (Trợ giúp hằng ngày, nhanh)"
+        },
+        "gemini-web-neon-low": {
+          "name": "Gemini Web — Neon (Tư duy Thấp)"
+        },
+        "gemini-web-neon-medium": {
+          "name": "Gemini Web — Neon (Tư duy Trung bình)"
+        },
+        "gemini-web-neon-high": {
+          "name": "Gemini Web — Neon (Tư duy Cao)"
         },
         "gemini-web-task": {
-          "name": "Gemini Web (Task Mode Tab)"
+          "name": "Gemini Web (Chế độ Nhiệm vụ / Task Mode)"
         },
         "chatgpt-web": {
           "name": "ChatGPT Web (Logged-In Tab)"

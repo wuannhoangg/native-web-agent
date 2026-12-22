@@ -147,13 +147,14 @@ export function createWebTabBroker({
     }
   }
 
-  function registerTabHeartbeat({ provider, tabId, convId = '', mode = '', generating = false, url = '', title = '' } = {}) {
+  function registerTabHeartbeat({ provider, tabId, convId = '', mode = '', activeModel = '', generating = false, url = '', title = '' } = {}) {
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider) || !tabId) return { ok: false };
     tabs.set(String(tabId), {
       provider,
       tabId: String(tabId),
       convId: String(convId || ''),
       mode: String(mode || ''),
+      activeModel: String(activeModel || ''),
       generating: Boolean(generating),
       url: String(url || ''),
       title: String(title || ''),
@@ -168,17 +169,33 @@ export function createWebTabBroker({
     const specs = [
       { id: 'web-auto', provider: 'auto', mode: 'chat' },
       { id: 'gemini-web', provider: 'gemini', mode: 'chat' },
-      { id: 'gemini-web-task', provider: 'gemini', mode: 'task' },
+      { id: 'gemini-web-heli', provider: 'gemini', mode: 'chat', modelTier: 'heli' },
+      { id: 'gemini-web-neon-low', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'low' },
+      { id: 'gemini-web-neon-medium', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'medium' },
+      { id: 'gemini-web-neon-high', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'high' },
+      { id: 'gemini-web-task', provider: 'gemini', mode: 'task', uiMode: 'task' },
       { id: 'chatgpt-web', provider: 'chatgpt', mode: 'chat' },
       { id: 'deepseek-web', provider: 'deepseek', mode: 'chat' },
       { id: 'deepseek-web-think', provider: 'deepseek', mode: 'think' }
     ];
     return specs.map(spec => {
-      const activeTabs = spec.provider === 'auto'
-        ? tabs.size
-        : [...tabs.values()].filter(tab => tab.provider === spec.provider
-            && (!spec.mode || spec.mode === 'chat' || tab.mode === spec.mode)).length;
-      return { id: spec.id, object: 'model', owned_by: 'native-web-agent', provider: spec.provider, mode: spec.mode, online: activeTabs > 0, activeTabs };
+      const matchingTabs = spec.provider === 'auto'
+        ? [...tabs.values()]
+        : [...tabs.values()].filter(tab => tab.provider === spec.provider);
+      const activeTabs = matchingTabs.length;
+      const detectedModels = [...new Set(matchingTabs.map(t => t.activeModel).filter(Boolean))];
+      return {
+        id: spec.id,
+        object: 'model',
+        owned_by: 'native-web-agent',
+        provider: spec.provider,
+        mode: spec.mode,
+        ...(spec.modelTier ? { modelTier: spec.modelTier } : {}),
+        ...(spec.thinkingLevel ? { thinkingLevel: spec.thinkingLevel } : {}),
+        ...(detectedModels.length ? { detectedModels } : {}),
+        online: activeTabs > 0,
+        activeTabs
+      };
     });
   }
 
@@ -198,12 +215,29 @@ export function createWebTabBroker({
 
   function resolveModelSpec(modelId) {
     const raw = String(modelId || '').trim();
-    const id = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+    const id = (raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw).toLowerCase();
     if (id === 'web-auto' || id === 'auto' || id === 'web') {
       const picked = pickAutoProvider();
       return { provider: picked, mode: 'chat', modelId: `${picked}-web`, autoPicked: true };
     }
-    if (id === 'gemini-web-task') return { provider: 'gemini', mode: 'task', modelId: id };
+    if (id === 'gemini-web-heli' || id === 'gemini-web-helium' || id === 'gemini-web-fast') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-heli', modelTier: 'heli', thinkingLevel: '', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-neon-low') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-neon-low', modelTier: 'neon', thinkingLevel: 'low', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-neon' || id === 'gemini-web-neon-medium') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-neon-medium', modelTier: 'neon', thinkingLevel: 'medium', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-neon-high') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-neon-high', modelTier: 'neon', thinkingLevel: 'high', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-auto') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-auto', modelTier: 'auto', thinkingLevel: '', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-task') {
+      return { provider: 'gemini', mode: 'task', modelId: id, modelTier: '', thinkingLevel: '', uiMode: 'task' };
+    }
     if (id === 'deepseek-web-think') return { provider: 'deepseek', mode: 'think', modelId: id };
     if (id === 'chatgpt-web' || id === 'gpt-web') return { provider: 'chatgpt', mode: 'chat', modelId: 'chatgpt-web' };
     if (id === 'deepseek-web') return { provider: 'deepseek', mode: 'chat', modelId: id };
@@ -246,7 +280,7 @@ export function createWebTabBroker({
     return { ok: true, cleared };
   }
 
-  function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, startNewChat = false, onChunk, onJobCreated } = {}) {
+  function enqueueTurn({ provider, mode = 'chat', modelTier = '', thinkingLevel = '', uiMode = '', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, startNewChat = false, onChunk, onJobCreated } = {}) {
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider)) return Promise.reject(Object.assign(new Error(`Unsupported web provider: ${provider}`), { status: 400 }));
     purgeTabs();
     const hasOnlineTab = [...tabs.values()].some(t => t.provider === provider);
@@ -262,6 +296,9 @@ export function createWebTabBroker({
         id: jobId,
         provider,
         mode,
+        ...(modelTier ? { modelTier } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(uiMode ? { uiMode } : {}),
         prompt: String(prompt ?? ''),
         startNewChat: Boolean(startNewChat),
         sessionKey: String(sessionKey || 'default'),
@@ -306,23 +343,42 @@ export function createWebTabBroker({
     });
   }
 
-  function claimNextJob({ provider, tabId = '', convId = '', mode = '' } = {}) {
+  function claimNextJob({ provider, tabId = '', convId = '', mode = '', activeModel = '' } = {}) {
     purgeTabs();
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider)) return { ok: true, job: null };
     if (tabId) {
-      registerTabHeartbeat({ provider, tabId, convId, mode });
+      registerTabHeartbeat({ provider, tabId, convId, mode, activeModel });
     }
-    const serialBusy = [...inFlight.values()].some(job => job.provider === provider);
+    // Allow parallel execution across MULTIPLE tabs of the same provider when each tab holds a different model!
+    const busyOnThisTab = tabId && [...inFlight.values()].some(job => job.provider === provider && job.tabId === String(tabId));
+    if (busyOnThisTab) return { ok: true, job: null };
+    const providerTabCount = [...tabs.values()].filter(t => t.provider === provider).length;
+    const serialBusy = providerTabCount <= 1 && [...inFlight.values()].some(job => job.provider === provider);
     if (serialBusy) return { ok: true, job: null };
     const last = lastDispatchAt.get(provider) || 0;
-    if (now() - last < minGapMs) return { ok: true, job: null };
+    if (providerTabCount <= 1 && now() - last < minGapMs) return { ok: true, job: null };
 
-    let index = queue.findIndex(job => job.provider === provider);
-    if (index < 0) return { ok: true, job: null };
-    if (tabId) {
-      const sessionMatching = queue.findIndex(job => sessionState.get(job.sessionKey)?.tabId === String(tabId) && job.provider === provider);
-      if (sessionMatching >= 0) index = sessionMatching;
+    // Prefer a job whose requested modelTier matches this tab's currently activeModel!
+    let index = -1;
+    const normActive = String(activeModel || '').trim().toLowerCase();
+    if (normActive) {
+      index = queue.findIndex(job => job.provider === provider && job.modelTier && job.modelTier === normActive);
     }
+    if (index < 0 && tabId) {
+      index = queue.findIndex(job => sessionState.get(job.sessionKey)?.tabId === String(tabId) && job.provider === provider);
+    }
+    if (index < 0) {
+      // If another online tab already matches job.modelTier, let that tab take it unless it's been waiting >2s
+      index = queue.findIndex(job => {
+        if (job.provider !== provider) return false;
+        if (job.modelTier && normActive && job.modelTier !== normActive) {
+          const betterTabExists = [...tabs.values()].some(t => t.provider === provider && t.activeModel === job.modelTier && t.tabId !== String(tabId));
+          if (betterTabExists && (now() - job.createdAt) < 2500) return false;
+        }
+        return true;
+      });
+    }
+    if (index < 0) return { ok: true, job: null };
     const [job] = queue.splice(index, 1);
     job.tabId = String(tabId || '');
     job.convId = String(convId || '');

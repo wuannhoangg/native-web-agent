@@ -276,6 +276,9 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         const result = await broker.enqueueTurn({
           provider: spec.provider,
           mode: spec.mode,
+          modelTier: spec.modelTier || '',
+          thinkingLevel: spec.thinkingLevel || '',
+          uiMode: spec.uiMode || '',
           prompt,
           sessionKey,
           startNewChat: rot.rotate,
@@ -358,6 +361,9 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         const result = await broker.enqueueTurn({
           provider: spec.provider,
           mode: spec.mode,
+          modelTier: spec.modelTier || '',
+          thinkingLevel: spec.thinkingLevel || '',
+          uiMode: spec.uiMode || '',
           prompt,
           sessionKey,
           startNewChat: rot.rotate,
@@ -416,7 +422,8 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
         const tabId = url.searchParams.get('tabId') || '';
         const convId = url.searchParams.get('convId') || '';
         const mode = url.searchParams.get('mode') || '';
-        return sendJson(res, 200, broker.claimNextJob({ provider, tabId, convId, mode }));
+        const activeModel = url.searchParams.get('activeModel') || '';
+        return sendJson(res, 200, broker.claimNextJob({ provider, tabId, convId, mode, activeModel }));
       }
 
       if (req.method === 'POST' && ['/api/web-proxy/chunk', '/api/web-proxy/complete'].includes(pathname)) {
