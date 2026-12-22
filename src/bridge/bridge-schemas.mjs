@@ -637,7 +637,7 @@ export const tools=[
   tool('dsh_task_cancel','Cancel task and terminate its process tree',{taskId:str},['taskId'],cmdAnno),
   tool('web_subagent_exec','Delegate a reasoning or coding subtask to an online logged-in web browser tab (Gemini Web, ChatGPT Web, or DeepSeek Web) via Native Web Agent loopback proxy (:8788/v1) with automatic online-tab failover and optional Auto-New-Chat rotation.',{
     prompt:str,
-    model:{type:'string',enum:['auto','web-auto','gemini-web','gemini-web-heli','gemini-web-neon-low','gemini-web-neon-medium','gemini-web-neon-high','gemini-web-task','chatgpt-web','deepseek-web','deepseek-web-think']},
+    model:{type:'string',enum:['auto','web-auto','gemini-web','gemini-web-heli','gemini-web-heli-low','gemini-web-heli-medium','gemini-web-heli-high','gemini-web-neon-low','gemini-web-neon-medium','gemini-web-neon-high','gemini-web-task','chatgpt-web','deepseek-web','deepseek-web-think']},
     mode:{type:'string',enum:['direct','opencode']},
     system:str,
     newChat:{type:'boolean'},

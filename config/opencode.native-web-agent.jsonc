@@ -18,8 +18,14 @@
         "gemini-web": {
           "name": "Gemini Web (Current Tab Model)"
         },
-        "gemini-web-heli": {
-          "name": "Gemini Web — Heli (Trợ giúp hằng ngày, nhanh)"
+        "gemini-web-heli-low": {
+          "name": "Gemini Web — Heli (Tư duy Thấp)"
+        },
+        "gemini-web-heli-medium": {
+          "name": "Gemini Web — Heli (Tư duy Trung bình)"
+        },
+        "gemini-web-heli-high": {
+          "name": "Gemini Web — Heli (Tư duy Cao)"
         },
         "gemini-web-neon-low": {
           "name": "Gemini Web — Neon (Tư duy Thấp)"

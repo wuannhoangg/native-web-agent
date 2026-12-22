@@ -169,7 +169,9 @@ export function createWebTabBroker({
     const specs = [
       { id: 'web-auto', provider: 'auto', mode: 'chat' },
       { id: 'gemini-web', provider: 'gemini', mode: 'chat' },
-      { id: 'gemini-web-heli', provider: 'gemini', mode: 'chat', modelTier: 'heli' },
+      { id: 'gemini-web-heli-low', provider: 'gemini', mode: 'chat', modelTier: 'heli', thinkingLevel: 'low' },
+      { id: 'gemini-web-heli-medium', provider: 'gemini', mode: 'chat', modelTier: 'heli', thinkingLevel: 'medium' },
+      { id: 'gemini-web-heli-high', provider: 'gemini', mode: 'chat', modelTier: 'heli', thinkingLevel: 'high' },
       { id: 'gemini-web-neon-low', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'low' },
       { id: 'gemini-web-neon-medium', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'medium' },
       { id: 'gemini-web-neon-high', provider: 'gemini', mode: 'chat', modelTier: 'neon', thinkingLevel: 'high' },
@@ -220,8 +222,14 @@ export function createWebTabBroker({
       const picked = pickAutoProvider();
       return { provider: picked, mode: 'chat', modelId: `${picked}-web`, autoPicked: true };
     }
-    if (id === 'gemini-web-heli' || id === 'gemini-web-helium' || id === 'gemini-web-fast') {
-      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-heli', modelTier: 'heli', thinkingLevel: '', uiMode: 'chat' };
+    if (id === 'gemini-web-heli-low' || id === 'gemini-web-fast') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-heli-low', modelTier: 'heli', thinkingLevel: 'low', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-heli' || id === 'gemini-web-helium' || id === 'gemini-web-heli-medium') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-heli-medium', modelTier: 'heli', thinkingLevel: 'medium', uiMode: 'chat' };
+    }
+    if (id === 'gemini-web-heli-high') {
+      return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-heli-high', modelTier: 'heli', thinkingLevel: 'high', uiMode: 'chat' };
     }
     if (id === 'gemini-web-neon-low') {
       return { provider: 'gemini', mode: 'chat', modelId: 'gemini-web-neon-low', modelTier: 'neon', thinkingLevel: 'low', uiMode: 'chat' };
