@@ -37,16 +37,26 @@ export function extractAnthropicSystemAndMessages(body = {}) {
 
 function compactSystemTextForWeb(text) {
   let out = String(text || '');
-  // Compact huge OpenCode <available_skills> and <mcp_instructions> XML blocks so web textareas stay fast and crisp
+  // If this is OpenCode's huge (~14-40KB) default harness prompt, preserve essential <env>, skills IDs, and user turns in <1.2KB
+  if (/You are an AI agent running in OpenCode/i.test(out)) {
+    const envMatch = out.match(/<env>[\s\S]*?<\/env>/i);
+    const skillsMatch = out.match(/<available_skills>[\s\S]*?<\/available_skills>/i);
+    const skillIds = skillsMatch ? [...skillsMatch[0].matchAll(/<id>([^<]+)<\/id>/gi)].map(m => m[1].trim()).filter(Boolean) : [];
+    const userIdx = out.lastIndexOf('\nuser:');
+    const tail = userIdx >= 0 ? out.slice(userIdx) : '';
+    const header = [
+      'system: You are a concise local coding agent running in OpenCode.',
+      'Answer normally for chat/questions. Only emit ```nwa_tool_call JSON blocks when you actually need to inspect/edit files or run commands.',
+      envMatch ? envMatch[0] : '',
+      skillIds.length ? `<available_skills>${skillIds.slice(0, 20).join(', ')}</available_skills>` : ''
+    ].filter(Boolean).join('\n');
+    return `${header}${tail}`;
+  }
   out = out.replace(/<available_skills>[\s\S]*?<\/available_skills>/gi, (block) => {
     const ids = [...block.matchAll(/<id>([^<]+)<\/id>/gi)].map(m => m[1].trim()).filter(Boolean);
     return ids.length ? `<available_skills>${ids.join(', ')}</available_skills>` : '';
   });
   out = out.replace(/<mcp_instructions>[\s\S]*?<\/mcp_instructions>/gi, '<mcp_instructions>(MCP tools available via host harness)</mcp_instructions>');
-  // Compact verbose OpenCode execute-tool TypeScript declarations when system prompt is huge
-  if (out.length > 5000) {
-    out = out.replace(/  - tools\.opencode\.[\s\S]*?(?=\n<mcp_instructions>|\nSkills provide|\nToday's date|$)/g, '  - tools.opencode.* (session/worktree APIs available via execute tool)\n');
-  }
   return out;
 }
 

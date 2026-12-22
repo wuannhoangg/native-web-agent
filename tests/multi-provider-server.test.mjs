@@ -94,6 +94,8 @@ test('Multi-provider server integration: ChatGPT MCP profile, DeepSeek DOM tool 
     assert.equal(dsNudge.status, 200);
 
     // 5. OpenCode Tab-Assisted Web Proxy round-trip (/v1/models + /v1/chat/completions <-> /api/web-proxy/*)
+    // Simulate a real DeepSeek extension tab polling /api/web-proxy/next to register online
+    await fetch(`${gui.url}/api/web-proxy/next?provider=deepseek&tabId=tab-ds-1&convId=s-456&mode=chat`);
     const modelsJson = await fetch(`${gui.url}/v1/models`).then(r => r.json());
     const dsModel = modelsJson.data.find(m => m.id === 'deepseek-web');
     assert.ok(dsModel);

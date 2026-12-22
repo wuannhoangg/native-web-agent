@@ -255,9 +255,6 @@ export async function startGui({bridge,getUrl,port=8788,host=process.env.GUI_BIN
         const placement=url.searchParams.get('place')||'';
         const provider=url.searchParams.get('provider')||detectWebProviderFromUrl(tabUrl)||'';
         const mode=url.searchParams.get('mode')||'';
-        if(provider&&(tabId||convId)){
-          webTabBroker.registerTabHeartbeat({provider,tabId:tabId||convId,convId,mode,generating,url:tabUrl,title});
-        }
         const baseNudge=bridge.getAutopilotNudge?bridge.getAutopilotNudge({sinceMediaId,workspace:wsFilter,omitDataUri,convId,tabId,generating,connectors,tabWs,tabUrl,ownedJobs,account,title,allowWait,allowClicks,chromeTabId,chromeWinId,placement,provider,mode}):{seq:0,requestedAt:0,reason:''};
         const hqWindowCommand=popExtensionWindowCommand({tabId,chromeTabId,convId});
         return send(200,hqWindowCommand?{...baseNudge,hqWindowCommand}:baseNudge);

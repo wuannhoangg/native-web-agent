@@ -385,7 +385,9 @@
     let stableSince = Date.now();
     let previousText = '';
     let previousReasoningText = '';
-    const deadline = Date.now() + (job.timeoutMs || 120000);
+    const startedAt = Date.now();
+    const deadline = startedAt + Math.min(Number(job.timeoutMs) || 75000, 90000);
+    let retriedSubmit = false;
     try {
       let intervened = null;
       while (Date.now() < deadline) {
@@ -396,7 +398,16 @@
           break;
         }
         const count = currentAdapter.getResponseContainers(document).length;
+        const generatingNow = typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document);
         if (count <= beforeCount) {
+          const waitedMs = Date.now() - startedAt;
+          if (!generatingNow && !retriedSubmit && waitedMs > 4000) {
+            retriedSubmit = true;
+            currentAdapter.submitComposer(document, editor);
+          }
+          if (!generatingNow && waitedMs > 22000) {
+            break;
+          }
           stableSince = Date.now();
           continue;
         }

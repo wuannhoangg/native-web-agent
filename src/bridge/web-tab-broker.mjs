@@ -50,8 +50,9 @@ export function computeDeltaPrompt({ sessionKey, messages = [], tools = [], prov
 
 export function createWebTabBroker({
   now = () => Date.now(),
-  minGapMs = Number(process.env.NWA_WEB_PROXY_MIN_GAP_MS || 2500),
-  defaultTimeoutMs = 180000
+  minGapMs = Number(process.env.NWA_WEB_PROXY_MIN_GAP_MS || 1500),
+  defaultTimeoutMs = 75000,
+  noTabTimeoutMs = Number(process.env.NWA_WEB_PROXY_NO_TAB_TIMEOUT_MS || 8000)
 } = {}) {
   const tabs = new Map();
   const queue = [];
@@ -114,8 +115,11 @@ export function createWebTabBroker({
 
   function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, onChunk, onJobCreated } = {}) {
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider)) return Promise.reject(Object.assign(new Error(`Unsupported web provider: ${provider}`), { status: 400 }));
+    purgeTabs();
+    const hasOnlineTab = [...tabs.values()].some(t => t.provider === provider);
     return new Promise((resolve, reject) => {
       const jobId = `web-${Date.now().toString(36)}-${++sequence}`;
+      const effTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : defaultTimeoutMs;
       const job = {
         jobId,
         id: jobId,
@@ -125,22 +129,42 @@ export function createWebTabBroker({
         sessionKey: String(sessionKey || 'default'),
         conversationHash: String(conversationHash || ''),
         createdAt: now(),
-        timeoutMs: Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : defaultTimeoutMs
+        timeoutMs: effTimeoutMs
       };
       queue.push(job);
-      waiters.set(jobId, { resolve, reject, onChunk: typeof onChunk === 'function' ? onChunk : null, timer: null });
+      waiters.set(jobId, { resolve, reject, onChunk: typeof onChunk === 'function' ? onChunk : null, timer: null, claimTimer: null });
       if (typeof onJobCreated === 'function') {
         try { onJobCreated(jobId); } catch {}
       }
       const waiter = waiters.get(jobId);
+      // Fail fast if no browser tab claims the job when no tab for this provider is online
+      if (!hasOnlineTab && noTabTimeoutMs > 0 && noTabTimeoutMs < effTimeoutMs) {
+        waiter.claimTimer = setTimeout(() => {
+          if (inFlight.has(jobId)) return;
+          const queuedIndex = queue.findIndex(item => item.jobId === jobId);
+          if (queuedIndex < 0) return;
+          queue.splice(queuedIndex, 1);
+          clearTimeout(waiter.timer);
+          waiters.delete(jobId);
+          stats.failed++;
+          const urlHint = provider === 'deepseek'
+            ? 'https://chat.deepseek.com/'
+            : (provider === 'chatgpt' ? 'https://chatgpt.com/' : 'https://gemini.google.com/app');
+          reject(Object.assign(
+            new Error(`No active ${provider}-web browser tab connected. Open or press F5 on ${urlHint} in your browser with the Native Web Agent extension enabled.`),
+            { status: 503, errorCode: 'no_active_web_tab' }
+          ));
+        }, noTabTimeoutMs);
+      }
       waiter.timer = setTimeout(() => {
+        clearTimeout(waiter.claimTimer);
         const queuedIndex = queue.findIndex(item => item.jobId === jobId);
         if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
         inFlight.delete(jobId);
         waiters.delete(jobId);
         stats.failed++;
-        reject(Object.assign(new Error('The web provider timed out waiting for a response'), { status: 504, errorCode: 'web_timeout' }));
-      }, job.timeoutMs);
+        reject(Object.assign(new Error(`The ${provider}-web tab timed out waiting for a response (${Math.round(effTimeoutMs / 1000)}s). Press F5 on the ${provider} tab if it is stuck.`), { status: 504, errorCode: 'web_timeout' }));
+      }, effTimeoutMs);
     });
   }
 
@@ -169,14 +193,25 @@ export function createWebTabBroker({
       sessionState.set(job.sessionKey, { ...(state || {}), tabId: String(tabId) });
     }
     inFlight.set(job.jobId, job);
+    const waiter = waiters.get(job.jobId);
+    if (waiter?.claimTimer) {
+      clearTimeout(waiter.claimTimer);
+      waiter.claimTimer = null;
+    }
     lastDispatchAt.set(provider, now());
     stats.dispatched++;
     return { ok: true, job };
   }
 
-  function pushJobChunk({ jobId, delta = '', reasoningDelta = '' } = {}) {
+  function pushJobChunk({ jobId, delta = '', reasoningDelta = '', provider = '', tabId = '' } = {}) {
     const waiter = waiters.get(jobId);
     if (!waiter) return { ok: false };
+    const job = inFlight.get(jobId);
+    const effProvider = provider || job?.provider || '';
+    const effTabId = tabId || job?.tabId || '';
+    if (effProvider && effTabId) {
+      registerTabHeartbeat({ provider: effProvider, tabId: effTabId, convId: job?.convId || '', mode: job?.mode || '', generating: true });
+    }
     if (waiter.onChunk) {
       try { waiter.onChunk({ delta: String(delta || ''), reasoningDelta: String(reasoningDelta || '') }); } catch {}
     }
@@ -191,6 +226,7 @@ export function createWebTabBroker({
     const job = inFlight.get(jobId);
     if (!waiter) return { ok: false, error: 'Unknown or already completed job' };
     clearTimeout(waiter.timer);
+    clearTimeout(waiter.claimTimer);
     waiters.delete(jobId);
     inFlight.delete(jobId);
     if (job) {
@@ -218,6 +254,7 @@ export function createWebTabBroker({
     const waiter = waiters.get(jobId);
     if (!waiter) return false;
     clearTimeout(waiter.timer);
+    clearTimeout(waiter.claimTimer);
     waiters.delete(jobId);
     inFlight.delete(jobId);
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].jobId === jobId) queue.splice(i, 1);
