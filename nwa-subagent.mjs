@@ -229,23 +229,24 @@ if (isMain) {
     if (args.listModels) {
       const models = await listOnlineWebModels();
       console.log(JSON.stringify({ ok: true, online: models }, null, 2));
-      process.exit(0);
-    }
-    const res = args.mode === 'opencode'
-      ? await runOpenCodeWebSubagent({ prompt: args.prompt, model: args.model, cwd: args.cwd, timeoutMs: Math.max(args.timeoutMs, 90000) })
-      : await runDirectWebSubagent({ prompt: args.prompt, system: args.system, model: args.model, sessionKey: args.session, newChat: args.newChat, timeoutMs: args.timeoutMs });
-    if (args.json) {
-      console.log(JSON.stringify(res, null, 2));
+      process.exitCode = 0;
     } else {
-      console.log(res.reply);
+      const res = args.mode === 'opencode'
+        ? await runOpenCodeWebSubagent({ prompt: args.prompt, model: args.model, cwd: args.cwd, timeoutMs: Math.max(args.timeoutMs, 90000) })
+        : await runDirectWebSubagent({ prompt: args.prompt, system: args.system, model: args.model, sessionKey: args.session, newChat: args.newChat, timeoutMs: args.timeoutMs });
+      if (args.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(res.reply);
+      }
+      process.exitCode = 0;
     }
-    process.exit(0);
   } catch (err) {
     if (args.json) {
       console.log(JSON.stringify({ ok: false, error: String(err?.message || err) }, null, 2));
     } else {
       console.error(`[nwa-subagent] ${err?.message || err}`);
     }
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
