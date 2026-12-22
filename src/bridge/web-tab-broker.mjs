@@ -112,7 +112,7 @@ export function createWebTabBroker({
     return { provider: 'gemini', mode: 'chat', modelId: id || 'gemini-web' };
   }
 
-  function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, onChunk } = {}) {
+  function enqueueTurn({ provider, mode = 'chat', prompt, sessionKey = 'default', conversationHash = '', timeoutMs, onChunk, onJobCreated } = {}) {
     if (!SUPPORTED_WEB_PROVIDERS.includes(provider)) return Promise.reject(Object.assign(new Error(`Unsupported web provider: ${provider}`), { status: 400 }));
     return new Promise((resolve, reject) => {
       const jobId = `web-${Date.now().toString(36)}-${++sequence}`;
@@ -129,6 +129,9 @@ export function createWebTabBroker({
       };
       queue.push(job);
       waiters.set(jobId, { resolve, reject, onChunk: typeof onChunk === 'function' ? onChunk : null, timer: null });
+      if (typeof onJobCreated === 'function') {
+        try { onJobCreated(jobId); } catch {}
+      }
       const waiter = waiters.get(jobId);
       waiter.timer = setTimeout(() => {
         const queuedIndex = queue.findIndex(item => item.jobId === jobId);

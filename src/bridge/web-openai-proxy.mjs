@@ -218,12 +218,20 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('Connection', 'keep-alive');
         }
+        let activeJobId = null;
+        const onClientAbort = () => {
+          if (activeJobId && !res.writableEnded && typeof broker.cancelJob === 'function') {
+            broker.cancelJob(activeJobId);
+          }
+        };
+        res.on('close', onClientAbort);
         const result = await broker.enqueueTurn({
           provider: spec.provider,
           mode: spec.mode,
           prompt,
           sessionKey: body.user || 'openai-default',
           timeoutMs: body.timeoutMs,
+          onJobCreated: (id) => { activeJobId = id; },
           onChunk: body.stream ? ({ delta, reasoningDelta }) => {
             if (delta) {
               chunks.push(delta);
