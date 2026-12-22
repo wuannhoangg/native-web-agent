@@ -54,7 +54,9 @@
 
   function findPromptEditor(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return null;
-    return doc.querySelector('#prompt-textarea') || doc.querySelector('form [contenteditable="true"], form textarea');
+    return doc.querySelector('.ProseMirror[contenteditable="true"]') ||
+      doc.querySelector('#prompt-textarea') ||
+      doc.querySelector('form [contenteditable="true"], [role="textbox"][contenteditable="true"], form textarea');
   }
 
   function getSendButton(doc) {

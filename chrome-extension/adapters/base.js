@@ -204,38 +204,19 @@
           selection.addRange(range);
         }
       }
-      let inserted = false;
-      // Prefer synthetic ClipboardEvent paste for ProseMirror/Quill (works reliably even in unfocused background tabs)
-      try {
-        if (typeof DataTransfer === 'function' && typeof ClipboardEvent === 'function' && typeof editor.dispatchEvent === 'function') {
-          const dt = new DataTransfer();
-          dt.setData('text/plain', value);
-          const pasteEv = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-          editor.dispatchEvent(pasteEv);
-          if ((editor.textContent || '').trim().length > 0) inserted = true;
-        }
-      } catch (_) {}
-      if (!inserted && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
-        try {
-          inserted = document.execCommand('insertText', false, value) && (editor.textContent || '').trim().length > 0;
-        } catch (_) { inserted = false; }
-      }
-      if (!inserted) {
-        if (typeof document !== 'undefined' && document.createElement && typeof editor.replaceChildren === 'function') {
-          const lines = value.split(/\r?\n/);
-          const nodes = lines.map((line) => {
-            const p = document.createElement('p');
-            p.textContent = line;
-            return p;
-          });
-          editor.replaceChildren(...nodes);
-        } else {
-          editor.textContent = value;
-        }
+      if (typeof document !== 'undefined' && document.createElement && typeof editor.replaceChildren === 'function') {
+        const lines = value.split(/\r?\n/);
+        const nodes = lines.map((line) => {
+          const p = document.createElement('p');
+          p.textContent = line;
+          return p;
+        });
+        editor.replaceChildren(...nodes);
+      } else {
+        editor.textContent = value;
       }
       if (typeof editor.dispatchEvent === 'function') {
         if (typeof InputEvent === 'function') {
-          try { editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value })); } catch (_) {}
           editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
         } else if (typeof Event === 'function') {
           editor.dispatchEvent(new Event('input', { bubbles: true }));
