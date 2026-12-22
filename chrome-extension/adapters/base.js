@@ -206,12 +206,36 @@
     return { bodyText: bodyText.trim(), reasoningText: reasoning.join('\n').trim() };
   }
 
+  function getEditorText(editor) {
+    if (!editor) return '';
+    const tag = (editor.tagName || '').toLowerCase();
+    const raw = (tag === 'textarea' || tag === 'input')
+      ? String(editor.value || '')
+      : String(editor.innerText || editor.textContent || '');
+    return raw.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
+  }
+
+  function triggerClick(el) {
+    if (!el) return false;
+    const opts = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1 };
+    if (typeof window !== 'undefined') opts.view = window;
+    try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+    try { if (typeof MouseEvent === 'function') el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+    try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0 })); } catch (_) {}
+    try { if (typeof MouseEvent === 'function') el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 })); } catch (_) {}
+    try { if (typeof el.click === 'function') el.click(); } catch (_) {}
+    return true;
+  }
+
   function setEditorTextSafe(editor, text) {
     if (!editor) return false;
     const value = String(text == null ? '' : text);
+    const norm = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
+    const targetNorm = norm(value);
     try {
       const tag = (editor.tagName || '').toLowerCase();
       if (tag === 'textarea' || tag === 'input') {
+        if (typeof editor.focus === 'function') { try { editor.focus(); } catch (_) {} }
         const prototype = tag === 'textarea'
           ? (typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement.prototype : null)
           : (typeof HTMLInputElement !== 'undefined' ? HTMLInputElement.prototype : null);
@@ -219,27 +243,91 @@
         if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(editor, value);
         else editor.value = value;
         if (typeof editor.dispatchEvent === 'function') {
-          if (typeof InputEvent === 'function') editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+          if (typeof InputEvent === 'function') editor.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
           else if (typeof Event === 'function') editor.dispatchEvent(new Event('input', { bubbles: true }));
           if (typeof Event === 'function') editor.dispatchEvent(new Event('change', { bubbles: true }));
         }
         return true;
       }
-      if (typeof editor.focus === 'function') {
-        try { editor.focus(); } catch (_) {}
-      }
-      if (typeof editor.select === 'function') {
-        try { editor.select(); } catch (_) {}
-      }
-      if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
-        const selection = window.getSelection();
-        if (selection && typeof document !== 'undefined' && document.createRange) {
-          const range = document.createRange();
-          range.selectNodeContents(editor);
-          range.deleteContents();
-          selection.removeAllRanges();
-          selection.addRange(range);
+
+      if (typeof editor.focus === 'function') { try { editor.focus(); } catch (_) {} }
+
+      const selectAllInEditor = () => {
+        try {
+          if (typeof window !== 'undefined' && typeof window.getSelection === 'function' && typeof document !== 'undefined' && typeof document.createRange === 'function') {
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            return { selection, range };
+          }
+        } catch (_) {}
+        return null;
+      };
+
+      // Handle explicit empty/clear cleanly
+      if (!value) {
+        selectAllInEditor();
+        try { if (typeof document !== 'undefined' && typeof document.execCommand === 'function') document.execCommand('delete', false); } catch (_) {}
+        if (getEditorText(editor).length > 0) {
+          if (typeof document !== 'undefined' && document.createElement && typeof editor.replaceChildren === 'function') {
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            editor.replaceChildren(p);
+          } else {
+            editor.textContent = '';
+          }
+          try {
+            editor.dispatchEvent?.(typeof InputEvent === 'function'
+              ? new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null })
+              : new Event('input', { bubbles: true }));
+          } catch (_) {}
         }
+        return true;
+      }
+
+      // Tier 1: Native document.execCommand('insertText') — triggers genuine Quill & ProseMirror transactions!
+      if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+        try {
+          selectAllInEditor();
+          document.execCommand('delete', false);
+          selectAllInEditor();
+          const ok = Boolean(document.execCommand('insertText', false, value));
+          if (ok && norm(getEditorText(editor)) === targetNorm) {
+            try {
+              editor.dispatchEvent?.(typeof InputEvent === 'function'
+                ? new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value })
+                : new Event('input', { bubbles: true }));
+            } catch (_) {}
+            return true;
+          }
+        } catch (_) {}
+      }
+
+      // Tier 2: Synthetic ClipboardEvent('paste') with DataTransfer — natively handled by ProseMirror & Quill even when unfocused!
+      if (typeof ClipboardEvent === 'function' && typeof DataTransfer === 'function' && typeof editor.dispatchEvent === 'function') {
+        try {
+          selectAllInEditor();
+          const dt = new DataTransfer();
+          dt.setData('text/plain', value);
+          const pasteEv = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+          editor.dispatchEvent(pasteEv);
+          if (norm(getEditorText(editor)) === targetNorm) {
+            try {
+              editor.dispatchEvent(typeof InputEvent === 'function'
+                ? new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertFromPaste', data: value })
+                : new Event('input', { bubbles: true }));
+            } catch (_) {}
+            return true;
+          }
+        } catch (_) {}
+      }
+
+      // Tier 3: Structured <p> DOM replacement + InputEvent fallback
+      const selInfo = selectAllInEditor();
+      if (selInfo && selInfo.range) {
+        try { selInfo.range.deleteContents(); } catch (_) {}
       }
       if (typeof document !== 'undefined' && document.createElement && typeof editor.replaceChildren === 'function') {
         const lines = value.split(/\r?\n/);
@@ -252,9 +340,10 @@
       } else {
         editor.textContent = value;
       }
+      try { editor.classList?.remove?.('ql-blank'); } catch (_) {}
       if (typeof editor.dispatchEvent === 'function') {
         if (typeof InputEvent === 'function') {
-          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+          editor.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
         } else if (typeof Event === 'function') {
           editor.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -302,6 +391,8 @@
     formatToolResultEnvelope,
     detectHumanIntervention,
     stripThinkingNodes,
+    getEditorText,
+    triggerClick,
     setEditorTextSafe,
     isVisibleElement
   };

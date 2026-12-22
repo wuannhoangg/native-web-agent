@@ -66,8 +66,20 @@
   }
 
   function getSendButton(doc) {
-    if (!doc || typeof doc.querySelector !== 'function') return null;
-    return doc.querySelector('button[data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Gửi" i], form button[type="submit"]');
+    if (!doc) return null;
+    const selector = 'button[data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Gửi" i], form button[type="submit"]';
+    if (typeof doc.querySelectorAll === 'function') {
+      const btns = Array.from(doc.querySelectorAll(selector)).filter((el) => {
+        const aria = String(el.getAttribute?.('aria-label') || '');
+        const tid = String(el.getAttribute?.('data-testid') || '');
+        if (/stop|dừng|voice|dictate|mic|speech/i.test(`${aria} ${tid}`)) return false;
+        if (utils && typeof utils.isVisibleElement === 'function' && !utils.isVisibleElement(el)) return false;
+        return true;
+      });
+      if (btns.length > 0) return btns[btns.length - 1];
+      return null;
+    }
+    return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
   }
 
   function insertPromptText(editor, text) {
@@ -78,13 +90,16 @@
     const button = getSendButton(doc);
     const enabled = button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true';
     if (enabled && typeof button.click === 'function') {
-      button.click();
+      if (utils && typeof utils.triggerClick === 'function') utils.triggerClick(button);
+      else button.click();
       return true;
     }
     if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      return true;
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+      editor.dispatchEvent(new KeyboardEvent('keydown', opts));
+      editor.dispatchEvent(new KeyboardEvent('keyup', opts));
     }
+    // Never claim verified submission on fallback Enter alone; caller verifies editor cleared / turn added
     return false;
   }
 

@@ -49,8 +49,13 @@
 
   function getResponseContainers(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const list = doc.querySelectorAll('model-response, [data-message-author-role="model"], [data-test-id="model-response"], [data-test-id*="task-response"], task-response, .task-response, message-content, structured-content-container, .markdown-main-panel');
-    return list ? Array.from(list) : [];
+    // Prefer top-level response elements so nested nodes (message-content / markdown-main-panel) are never double-counted
+    const primary = Array.from(doc.querySelectorAll('model-response, [data-test-id="model-response"], [data-test-id*="task-response"], task-response, .task-response'));
+    if (primary.length > 0) return primary;
+    const secondary = Array.from(doc.querySelectorAll('[data-message-author-role="model"], message-content'));
+    if (secondary.length > 0) return secondary;
+    const fallback = doc.querySelectorAll('structured-content-container, .markdown-main-panel');
+    return fallback ? Array.from(fallback) : [];
   }
 
   function extractResponse(respEl) {
@@ -79,9 +84,23 @@
   }
 
   function getSendButton(doc, composerRoot) {
-    const scope = composerRoot || doc;
-    if (!scope || typeof scope.querySelector !== 'function') return null;
-    return scope.querySelector('button[aria-label*="Send" i], button[aria-label*="Gửi" i], button.send-button, [data-test-id="send-button"], button[type="submit"], [role="button"][aria-label*="Send" i], [role="button"][aria-label*="Gửi" i]');
+    const selector = 'button[aria-label*="Send" i], button[aria-label*="Gửi" i], button.send-button, [data-test-id="send-button"], button[type="submit"], [role="button"][aria-label*="Send" i], [role="button"][aria-label*="Gửi" i]';
+    const scopes = [composerRoot, doc].filter(Boolean);
+    for (const scope of scopes) {
+      if (typeof scope.querySelectorAll === 'function') {
+        const btns = Array.from(scope.querySelectorAll(selector)).filter((el) => {
+          const aria = String(el.getAttribute?.('aria-label') || '');
+          if (/stop|dừng|ngừng|voice|mic|micro/i.test(aria)) return false;
+          if (utils && typeof utils.isVisibleElement === 'function' && !utils.isVisibleElement(el)) return false;
+          return true;
+        });
+        if (btns.length > 0) return btns[btns.length - 1];
+      } else if (typeof scope.querySelector === 'function') {
+        const single = scope.querySelector(selector);
+        if (single) return single;
+      }
+    }
+    return null;
   }
 
   function insertPromptText(editor, text) {
@@ -92,13 +111,16 @@
     const button = getSendButton(doc, editor && editor.parentElement ? editor.parentElement : doc) || getSendButton(doc, doc);
     const enabled = button && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true';
     if (enabled && typeof button.click === 'function') {
-      button.click();
+      if (utils && typeof utils.triggerClick === 'function') utils.triggerClick(button);
+      else button.click();
       return true;
     }
     if (editor && typeof editor.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      return true;
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+      editor.dispatchEvent(new KeyboardEvent('keydown', opts));
+      editor.dispatchEvent(new KeyboardEvent('keyup', opts));
     }
+    // Do NOT claim verified submission when no enabled Send button was clicked
     return false;
   }
 

@@ -99,16 +99,16 @@ export function formatOpenAiTurnForWeb(input = {}) {
     inputSchema: tool?.function?.parameters || tool?.inputSchema || tool?.input_schema || tool?.parameters || { type: 'object', properties: {} }
   })).filter(t => t.name);
   if (!normalizedTools.length) return transcript;
-  const projected = provider === 'chatgpt' ? projectToolsForChatGpt(normalizedTools) : normalizedTools;
-  // Preserve caller's actual OpenCode/Claude tool names as compact 1-line signatures (25x smaller than raw JSON Schema)
-  const toolSignatures = projected.slice(0, 16).map(formatCompactToolSignature).join('\n');
+  // Preserve caller's exact OpenCode/Claude tool names (never alias them to ChatGPT MCP connector names here!)
+  const toolSignatures = normalizedTools.slice(0, 20).map(formatCompactToolSignature).join('\n');
   const protocol = [
-    'Invoke local tools only with strict fenced JSON blocks when a tool is needed (otherwise answer normally):',
+    'IMPORTANT — LOCAL TOOL BRIDGE CONNECTED:',
+    'A local automation bridge is attached to this chat. Whenever you output a fenced ```nwa_tool_call JSON block, the bridge AUTOMATICALLY executes that tool on the user\'s PC and replies with [NWA_TOOL_RESULT ...].',
+    'NEVER say you do not have access to local files, bash, or tools. When the task requires reading/writing/editing files or running commands, immediately emit ONLY the ```nwa_tool_call JSON block(s) using the EXACT tool name and parameter keys from LOCAL_TOOLS below:',
     '```nwa_tool_call',
     '{"id":"call_1","tool":"tool_name","arguments":{}}',
     '```',
-    'Tool results arrive as:',
-    '[NWA_TOOL_RESULT id="call_1" tool="tool_name" ok=true]...[/NWA_TOOL_RESULT]'
+    'Only answer in plain text after you have the needed [NWA_TOOL_RESULT ...] or when no tool is needed.'
   ].join('\n');
   return `${protocol}\n\nLOCAL_TOOLS\n${toolSignatures}\n\nTURN\n${transcript}`;
 }

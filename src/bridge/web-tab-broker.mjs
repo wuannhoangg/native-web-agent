@@ -264,7 +264,8 @@ export function createWebTabBroker({
       return { rotate: true, reason: `char_limit(${usage.totalChars}/${maxCharsBeforeRotate})` };
     }
     const rotateOnSessionChange = process.env.NWA_AUTO_NEW_CHAT_ON_SESSION_CHANGE !== '0';
-    if (rotateOnSessionChange && sessionKey && sessionKey !== 'openai-default' && sessionKey !== 'anthropic-default' && usage.lastSessionKey && usage.lastSessionKey !== sessionKey) {
+    // Avoid thrashing "New chat" on short/fresh sessions (which triggers DeepSeek CAPTCHA/logout & slow reloads)
+    if (rotateOnSessionChange && provider !== 'deepseek' && usage.turns >= 4 && sessionKey && sessionKey !== 'openai-default' && sessionKey !== 'anthropic-default' && usage.lastSessionKey && usage.lastSessionKey !== sessionKey) {
       return { rotate: true, reason: 'session_changed' };
     }
     return { rotate: false, reason: '' };
@@ -364,7 +365,8 @@ export function createWebTabBroker({
     const serialBusy = providerTabCount <= 1 && [...inFlight.values()].some(job => job.provider === provider);
     if (serialBusy) return { ok: true, job: null };
     const last = lastDispatchAt.get(provider) || 0;
-    if (providerTabCount <= 1 && now() - last < minGapMs) return { ok: true, job: null };
+    const effectiveMinGap = (provider === 'deepseek' && minGapMs > 0) ? Math.max(minGapMs, 2500) : minGapMs;
+    if (providerTabCount <= 1 && now() - last < effectiveMinGap) return { ok: true, job: null };
 
     // Prefer a job whose requested modelTier matches this tab's currently activeModel!
     let index = -1;

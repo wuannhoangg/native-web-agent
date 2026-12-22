@@ -495,8 +495,22 @@
           sleepFn: bgSleep
         }).catch(() => {});
       }
-      const beforeCount = typeof currentAdapter.getResponseContainers === 'function'
-        ? currentAdapter.getResponseContainers(document).length
+      // Wait briefly if a previous aborted/late turn is still streaming so its reply can never bleed into this turn
+      if (typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document)) {
+        statusText(`NWA Proxy: waiting for prior ${currentAdapter.id} stream to settle…`);
+        for (let settle = 0; settle < 12; settle++) {
+          await bgSleep(350);
+          if (!currentAdapter.isGenerating(document)) break;
+        }
+      }
+
+      const beforeResponses = typeof currentAdapter.getResponseContainers === 'function'
+        ? currentAdapter.getResponseContainers(document)
+        : [];
+      const beforeCount = beforeResponses.length;
+      const beforeLastEl = beforeResponses.length ? beforeResponses[beforeResponses.length - 1] : null;
+      const beforeUserTurns = typeof currentAdapter.getUserTurns === 'function'
+        ? currentAdapter.getUserTurns(document).length
         : 0;
       const editor = currentAdapter.findPromptEditor(document);
       if (!editor) {
@@ -504,26 +518,81 @@
         await sendRuntimeMessage({ type: 'NWA_WEB_PROXY_COMPLETE', humanInterventionRequired: false, jobId, error: 'Prompt editor not found', errorCode: 'prompt_editor_missing', tabId, convId: getConvId(), provider: currentAdapter.id });
         return;
       }
-      statusText(`NWA Proxy: claimed ${currentAdapter.id} job`);
+
+      const readEditorText = (ed) => {
+        const target = currentAdapter.findPromptEditor(document) || ed;
+        if (!target) return '';
+        if (utils && typeof utils.getEditorText === 'function') return utils.getEditorText(target);
+        return String((target.value !== undefined ? target.value : target.textContent) || '').trim();
+      };
+      const isSubmissionConfirmed = () => {
+        const userNow = typeof currentAdapter.getUserTurns === 'function' ? currentAdapter.getUserTurns(document).length : 0;
+        if (userNow > beforeUserTurns) return true;
+        const respNow = typeof currentAdapter.getResponseContainers === 'function' ? currentAdapter.getResponseContainers(document) : [];
+        if (respNow.length > beforeCount && respNow[respNow.length - 1] !== beforeLastEl) return true;
+        if (readEditorText(editor).length === 0) return true;
+        return false;
+      };
+
+      statusText(`NWA Proxy: inserting prompt (${(job.prompt || '').length} chars)…`);
       currentAdapter.insertPromptText(editor, job.prompt || '');
-      // Give React/ProseMirror/Quill time to enable the Send button after text insertion (unthrottled via Service Worker)
+
+      // Verified submission loop: NEVER treat a synthetic Enter as submitted unless editor cleared or new turn appeared!
       let submitted = false;
-      for (let attempt = 0; attempt < 6; attempt++) {
-        await bgSleep(180);
+      let lastSendBtnFound = false;
+      let lastSendBtnReady = false;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await bgSleep(attempt === 0 ? 220 : 320);
+        const edNow = currentAdapter.findPromptEditor(document) || editor;
         const sendBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
-        const btnReady = sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true';
-        if (btnReady || attempt >= 2) {
-          submitted = currentAdapter.submitComposer(document, editor);
-          if (submitted) break;
+        lastSendBtnFound = Boolean(sendBtn);
+        lastSendBtnReady = Boolean(sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true');
+
+        // If Send button still didn't activate on attempt 2 or 5, re-poke the editor to wake React/ProseMirror/Quill
+        if (!lastSendBtnReady && (attempt === 2 || attempt === 5)) {
+          currentAdapter.insertPromptText(edNow, job.prompt || '');
+          await bgSleep(250);
+          const recheckBtn = typeof currentAdapter.getSendButton === 'function' ? currentAdapter.getSendButton(document) : null;
+          lastSendBtnFound = Boolean(recheckBtn);
+          lastSendBtnReady = Boolean(recheckBtn && !recheckBtn.disabled && recheckBtn.getAttribute?.('aria-disabled') !== 'true');
+        }
+
+        if (lastSendBtnReady || attempt >= 4) {
+          currentAdapter.submitComposer(document, edNow);
+          await bgSleep(350);
+          if (isSubmissionConfirmed()) {
+            submitted = true;
+            break;
+          }
         }
       }
-      statusText(submitted ? 'NWA Proxy: sent, waiting reply…' : 'NWA Proxy: submit fallback');
+
+      if (!submitted) {
+        const remainingLen = readEditorText(editor).length;
+        // Clear stale draft so it cannot corrupt the next turn
+        try { currentAdapter.insertPromptText(currentAdapter.findPromptEditor(document) || editor, ''); } catch (_) {}
+        statusText(`NWA Proxy: submit failed on ${currentAdapter.id}`);
+        completedSent = true;
+        await sendRuntimeMessage({
+          type: 'NWA_WEB_PROXY_COMPLETE',
+          jobId: jobId,
+          humanInterventionRequired: false,
+          error: `Prompt could not be submitted on ${currentAdapter.id} tab (sendBtnFound=${lastSendBtnFound}, sendBtnReady=${lastSendBtnReady}, remainingEditorChars=${remainingLen})`,
+          errorCode: 'submit_unconfirmed',
+          provider: currentAdapter.id,
+          tabId,
+          convId: getConvId()
+        });
+        return;
+      }
+
+      statusText('NWA Proxy: sent, waiting reply…');
       let stableSince = Date.now();
+      let lastDeltaAt = Date.now();
       let previousText = '';
       let previousReasoningText = '';
       const startedAt = Date.now();
       const deadline = startedAt + Math.min(Number(job.timeoutMs) || 75000, 90000);
-      let retriedSubmit = false;
       let intervened = null;
       while (Date.now() < deadline && !contextInvalidated) {
         await bgSleep(350);
@@ -536,27 +605,20 @@
           intervened = intervention;
           break;
         }
-        const count = currentAdapter.getResponseContainers(document).length;
+        const responsesNow = currentAdapter.getResponseContainers(document);
+        const count = responsesNow.length;
+        const latestEl = count > 0 ? responsesNow[count - 1] : null;
+        const hasNewResponse = count > beforeCount && latestEl && latestEl !== beforeLastEl;
         const generatingNow = typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document);
-        if (count <= beforeCount) {
+        if (!hasNewResponse) {
           const waitedMs = Date.now() - startedAt;
-          const editorText = ((editor.value !== undefined ? editor.value : editor.textContent) || '').trim();
-          const editorStillHasText = editorText.length > 0;
-          // ONLY retry submit if the prompt is genuinely still sitting unsent inside the editor!
-          // Never re-submit when the editor is already empty (would risk clicking Stop on DeepSeek!).
-          if (editorStillHasText && !generatingNow && !retriedSubmit && waitedMs > 3000) {
-            retriedSubmit = true;
-            currentAdapter.submitComposer(document, editor);
-          }
-          if (!generatingNow && waitedMs > (editorStillHasText ? 20000 : 55000)) {
+          if (!generatingNow && waitedMs > 45000) {
             break;
           }
           stableSince = Date.now();
           continue;
         }
-        const response = latestResponse(document);
-        if (!response) continue;
-        const extracted = currentAdapter.extractResponse(response);
+        const extracted = currentAdapter.extractResponse(latestEl);
         const text = extracted.bodyText || '';
         const reasoningText = extracted.reasoningText || '';
         const delta = text.slice(previousText.length);
@@ -564,6 +626,7 @@
         if (delta || reasoningDelta) {
           statusText(`NWA Proxy: streaming (${text.length} chars)`);
           lastHeartbeatAt = Date.now();
+          lastDeltaAt = Date.now();
           sendRuntimeMessage({
             type: 'NWA_WEB_PROXY_CHUNK',
             jobId: jobId,
@@ -578,14 +641,20 @@
           previousReasoningText = reasoningText;
           stableSince = Date.now();
         }
-        if (typeof currentAdapter.isGenerating === 'function' && currentAdapter.isGenerating(document)) {
-          stableSince = Date.now();
-          continue;
-        }
         const effectiveQuietMs = currentAdapter.id === 'deepseek' ? Math.max(quietMs, 1800) : quietMs;
-        if (text.length > 0 && Date.now() - stableSince >= effectiveQuietMs) break;
+        if (!generatingNow && text.length > 0 && Date.now() - stableSince >= effectiveQuietMs) {
+          break;
+        }
+        // Safety override: if text has been completely idle for 5-6s with balanced code fences, finish even if Stop-button heuristic stuck true
+        const stuckQuietLimit = currentAdapter.id === 'deepseek' ? 6000 : 5000;
+        const fenceCount = (text.match(/```/g) || []).length;
+        if (text.length > 0 && (fenceCount % 2 === 0) && (Date.now() - lastDeltaAt) >= stuckQuietLimit) {
+          break;
+        }
       }
-      const finalResponse = currentAdapter.getResponseContainers(document).length > beforeCount ? latestResponse(document) : null;
+      const finalResponses = currentAdapter.getResponseContainers(document);
+      const finalCandidate = finalResponses.length > beforeCount ? finalResponses[finalResponses.length - 1] : null;
+      const finalResponse = (finalCandidate && finalCandidate !== beforeLastEl) ? finalCandidate : null;
       const extracted = finalResponse ? currentAdapter.extractResponse(finalResponse) : { bodyText: '', reasoningText: '' };
       statusText(intervened ? 'NWA Proxy: paused (intervention)' : (extracted.bodyText ? 'NWA Proxy: completed!' : 'NWA Proxy: no reply'));
       completedSent = true;

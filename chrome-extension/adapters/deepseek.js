@@ -96,12 +96,22 @@
     if (doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], [role="button"][aria-label*="Stop" i], [role="button"][aria-label*="Dừng" i], [class*="streaming-cursor" i], [class*="stop-square" i], [class*="typing-cursor" i]')) {
       return true;
     }
-    // DeepSeek invariant: when textarea is empty, the composer action button is disabled when idle,
-    // and ENABLED (showing ■ Stop) while DeepSeek is thinking or streaming!
+    // DeepSeek invariant: when textarea is empty, ONLY treat the action button as Stop if it is enabled,
+    // full-opacity (not visually dimmed), and renders a square <rect> stop glyph (not an idle send arrow).
     const editor = findPromptEditor(doc);
     if (editor && String(editor.value || '').trim().length === 0) {
       const actionBtn = findComposerActionButton(doc, editor);
-      if (actionBtn && isButtonEnabled(actionBtn)) return true;
+      if (actionBtn && isButtonEnabled(actionBtn)) {
+        const hasStopSquare = Boolean(actionBtn.querySelector?.('svg rect, [class*="stop" i]'));
+        let visuallyActive = true;
+        if (typeof getComputedStyle === 'function') {
+          try {
+            const st = getComputedStyle(actionBtn);
+            if (st && Number(st.opacity) < 0.7) visuallyActive = false;
+          } catch (_) {}
+        }
+        if (hasStopSquare && visuallyActive) return true;
+      }
     }
     return false;
   }
@@ -116,16 +126,19 @@
     if (!editor) return false;
     try {
       const str = String(text);
+      if (typeof editor.focus === 'function') { try { editor.focus(); } catch (_) {} }
       const prototype = typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement.prototype : null;
       const descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, 'value');
       if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(editor, str);
       else editor.value = str;
       if (typeof editor.dispatchEvent === 'function') {
-        if (typeof Event === 'function') {
+        if (typeof InputEvent === 'function') {
+          editor.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: str }));
+        } else if (typeof Event === 'function') {
           editor.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (typeof Event === 'function') {
           editor.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (typeof InputEvent === 'function') {
-          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
         }
       }
       return true;
@@ -140,14 +153,15 @@
     if (ed && String(ed.value || '').trim().length === 0) return true;
     const button = getSendButton(doc);
     if (button && isButtonEnabled(button) && typeof button.click === 'function') {
-      button.click();
+      if (utils && typeof utils.triggerClick === 'function') utils.triggerClick(button);
+      else button.click();
       return true;
     }
     if (ed && typeof ed.dispatchEvent === 'function' && typeof KeyboardEvent === 'function') {
       try { ed.focus?.(); } catch (_) {}
-      ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: false, bubbles: true, cancelable: true }));
-      ed.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: false, bubbles: true, cancelable: true }));
-      return true;
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: false, bubbles: true, cancelable: true, composed: true };
+      ed.dispatchEvent(new KeyboardEvent('keydown', opts));
+      ed.dispatchEvent(new KeyboardEvent('keyup', opts));
     }
     return false;
   }
