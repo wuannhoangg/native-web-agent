@@ -4,7 +4,7 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = { adapter };
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (utils) {
   utils = utils || (typeof globalThis !== 'undefined' ? globalThis.__NWA_UTILS__ : null);
-  const thinkingSelectors = ['model-thoughts', '[data-test-id="model-thoughts"]', '.thoughts-container'];
+  const thinkingSelectors = ['model-thoughts', '[data-test-id="model-thoughts"]', '.thoughts-container', '.cdk-visually-hidden', '.sr-only', '[class*="visually-hidden"]'];
 
   function getConversationId(href) {
     try {

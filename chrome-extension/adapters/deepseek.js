@@ -96,21 +96,20 @@
     if (doc.querySelector('button[aria-label*="Stop" i], button[aria-label*="Dừng" i], [role="button"][aria-label*="Stop" i], [role="button"][aria-label*="Dừng" i], [class*="streaming-cursor" i], [class*="stop-square" i], [class*="typing-cursor" i]')) {
       return true;
     }
-    // DeepSeek invariant: when textarea is empty, ONLY treat the action button as Stop if it is enabled,
-    // full-opacity (not visually dimmed), and renders a square <rect> stop glyph (not an idle send arrow).
+    // DeepSeek invariant: when textarea is empty, the composer action button is disabled/dimmed when idle,
+    // and enabled + full-opacity (showing a Stop square <path>/<rect>) while thinking or streaming.
     const editor = findPromptEditor(doc);
     if (editor && String(editor.value || '').trim().length === 0) {
       const actionBtn = findComposerActionButton(doc, editor);
       if (actionBtn && isButtonEnabled(actionBtn)) {
-        const hasStopSquare = Boolean(actionBtn.querySelector?.('svg rect, [class*="stop" i]'));
         let visuallyActive = true;
         if (typeof getComputedStyle === 'function') {
           try {
             const st = getComputedStyle(actionBtn);
-            if (st && Number(st.opacity) < 0.7) visuallyActive = false;
+            if (st && Number(st.opacity) < 0.75) visuallyActive = false;
           } catch (_) {}
         }
-        if (hasStopSquare && visuallyActive) return true;
+        if (visuallyActive) return true;
       }
     }
     return false;

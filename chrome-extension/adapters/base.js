@@ -287,8 +287,10 @@
         return true;
       }
 
-      // Tier 1: Native document.execCommand('insertText') — triggers genuine Quill & ProseMirror transactions!
-      if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+      // Tier 1: Native document.execCommand('insertText') — ONLY for single-line text!
+      // On Quill (.ql-editor), passing newlines to execCommand('insertText') fires insertParagraph and prematurely submits line 1!
+      const isMultiline = /\r?\n/.test(value);
+      if (!isMultiline && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
         try {
           selectAllInEditor();
           document.execCommand('delete', false);

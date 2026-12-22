@@ -102,13 +102,14 @@ export function formatOpenAiTurnForWeb(input = {}) {
   // Preserve caller's exact OpenCode/Claude tool names (never alias them to ChatGPT MCP connector names here!)
   const toolSignatures = normalizedTools.slice(0, 20).map(formatCompactToolSignature).join('\n');
   const protocol = [
-    'IMPORTANT — LOCAL TOOL BRIDGE CONNECTED:',
-    'A local automation bridge is attached to this chat. Whenever you output a fenced ```nwa_tool_call JSON block, the bridge AUTOMATICALLY executes that tool on the user\'s PC and replies with [NWA_TOOL_RESULT ...].',
-    'NEVER say you do not have access to local files, bash, or tools. When the task requires reading/writing/editing files or running commands, immediately emit ONLY the ```nwa_tool_call JSON block(s) using the EXACT tool name and parameter keys from LOCAL_TOOLS below:',
+    'OUTPUT FORMAT FOR EXTERNAL CLI PARSER:',
+    'I am running an external CLI harness on my computer that parses your text response.',
+    'You do not execute tools yourself — when a step needs a local tool from LOCAL_TOOLS below, simply output a fenced ```nwa_tool_call JSON code block with the exact tool name and parameter keys so my CLI can parse it, run it locally, and paste the output back to you as [NWA_TOOL_RESULT ...]:',
     '```nwa_tool_call',
     '{"id":"call_1","tool":"tool_name","arguments":{}}',
     '```',
-    'Only answer in plain text after you have the needed [NWA_TOOL_RESULT ...] or when no tool is needed.'
+    'When a local action is needed, reply with ONLY the ```nwa_tool_call JSON block for the next step and wait for me to paste [NWA_TOOL_RESULT ...].',
+    'When no tool is needed or all required results are already pasted, reply normally in plain text.'
   ].join('\n');
   return `${protocol}\n\nLOCAL_TOOLS\n${toolSignatures}\n\nTURN\n${transcript}`;
 }

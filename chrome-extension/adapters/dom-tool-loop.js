@@ -641,14 +641,19 @@
           previousReasoningText = reasoningText;
           stableSince = Date.now();
         }
-        const effectiveQuietMs = currentAdapter.id === 'deepseek' ? Math.max(quietMs, 1800) : quietMs;
-        if (!generatingNow && text.length > 0 && Date.now() - stableSince >= effectiveQuietMs) {
+        const effectiveQuietMs = currentAdapter.id === 'deepseek' ? Math.max(quietMs, 2200) : quietMs;
+        const fenceCount = (text.match(/```/g) || []).length;
+        const parsedCheck = utils && typeof utils.parseFencedToolCalls === 'function' ? utils.parseFencedToolCalls(text) : { calls: [], truncated: false, errors: [] };
+        const looksIncompleteJson = (fenceCount % 2 !== 0)
+          || parsedCheck.truncated
+          || (/(?:"tool"|"id")\s*:/.test(text) && parsedCheck.calls.length === 0 && (Date.now() - lastDeltaAt) < 10000)
+          || (parsedCheck.errors.length > 0 && parsedCheck.calls.length === 0 && (Date.now() - lastDeltaAt) < 10000);
+        if (!generatingNow && !looksIncompleteJson && text.length > 0 && Date.now() - stableSince >= effectiveQuietMs) {
           break;
         }
-        // Safety override: if text has been completely idle for 5-6s with balanced code fences, finish even if Stop-button heuristic stuck true
-        const stuckQuietLimit = currentAdapter.id === 'deepseek' ? 6000 : 5000;
-        const fenceCount = (text.match(/```/g) || []).length;
-        if (text.length > 0 && (fenceCount % 2 === 0) && (Date.now() - lastDeltaAt) >= stuckQuietLimit) {
+        // Safety override: if text has been completely idle for 4.5s with balanced fences & complete JSON, finish even if Stop-button heuristic stuck true
+        const stuckQuietLimit = 4500;
+        if (text.length > 0 && !looksIncompleteJson && (Date.now() - lastDeltaAt) >= stuckQuietLimit) {
           break;
         }
       }
