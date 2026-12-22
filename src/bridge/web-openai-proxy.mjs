@@ -43,7 +43,20 @@ function compactSystemTextForWeb(text) {
     return ids.length ? `<available_skills>${ids.join(', ')}</available_skills>` : '';
   });
   out = out.replace(/<mcp_instructions>[\s\S]*?<\/mcp_instructions>/gi, '<mcp_instructions>(MCP tools available via host harness)</mcp_instructions>');
+  // Compact verbose OpenCode execute-tool TypeScript declarations when system prompt is huge
+  if (out.length > 5000) {
+    out = out.replace(/  - tools\.opencode\.[\s\S]*?(?=\n<mcp_instructions>|\nSkills provide|\nToday's date|$)/g, '  - tools.opencode.* (session/worktree APIs available via execute tool)\n');
+  }
   return out;
+}
+
+function formatCompactToolSignature(tool) {
+  const schema = tool.inputSchema || tool.parameters || {};
+  const props = schema && typeof schema.properties === 'object' && schema.properties ? schema.properties : {};
+  const req = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const params = Object.keys(props).slice(0, 8).map(k => (req.has(k) ? k : `${k}?`)).join(', ');
+  const desc = String(tool.description || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+  return `- ${tool.name}(${params})${desc ? `: ${desc}` : ''}`;
 }
 
 function tryHandleUtilityTitleRequest(messages = []) {
@@ -77,12 +90,8 @@ export function formatOpenAiTurnForWeb(input = {}) {
   })).filter(t => t.name);
   if (!normalizedTools.length) return transcript;
   const projected = provider === 'chatgpt' ? projectToolsForChatGpt(normalizedTools) : normalizedTools;
-  // Preserve caller's actual OpenCode/Claude tool names (read, edit, write, shell, etc.) instead of overwriting with GLB's 5 DOM tool names
-  const toolDefinitions = projected.slice(0, 16).map(tool => ({
-    name: tool.name,
-    description: String(tool.description || '').slice(0, 160),
-    parameters: tool.inputSchema || tool.parameters || { type: 'object', properties: {} }
-  }));
+  // Preserve caller's actual OpenCode/Claude tool names as compact 1-line signatures (25x smaller than raw JSON Schema)
+  const toolSignatures = projected.slice(0, 16).map(formatCompactToolSignature).join('\n');
   const protocol = [
     'Invoke local tools only with strict fenced JSON blocks when a tool is needed (otherwise answer normally):',
     '```nwa_tool_call',
@@ -91,7 +100,7 @@ export function formatOpenAiTurnForWeb(input = {}) {
     'Tool results arrive as:',
     '[NWA_TOOL_RESULT id="call_1" tool="tool_name" ok=true]...[/NWA_TOOL_RESULT]'
   ].join('\n');
-  return `${protocol}\n\nLOCAL_TOOL_SCHEMAS\n${jsonText(toolDefinitions)}\n\nTURN\n${transcript}`;
+  return `${protocol}\n\nLOCAL_TOOLS\n${toolSignatures}\n\nTURN\n${transcript}`;
 }
 
 export function parseWebResponseToToolCalls(text) {

@@ -23,16 +23,22 @@
 
   function getUserTurns(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const nodes = doc.querySelectorAll('[data-message-author-role="user"]');
-    return nodes ? Array.from(nodes) : [];
+    const modern = Array.from(doc.querySelectorAll('[data-user-message-bubble="true"]'));
+    if (modern.length > 0) return modern;
+    const legacy = doc.querySelectorAll('[data-message-author-role="user"]');
+    return legacy ? Array.from(legacy) : [];
   }
 
   function getResponseContainers(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const nodes = doc.querySelectorAll('[data-message-author-role="assistant"]');
-    if (!nodes) return [];
+    const modern = Array.from(doc.querySelectorAll('[data-markdown-text-style="assistant-message"]'));
+    if (modern.length > 0) return modern;
+    const dil = Array.from(doc.querySelectorAll('[data-dil-response]'));
+    if (dil.length > 0) return dil;
+    const legacy = doc.querySelectorAll('[data-message-author-role="assistant"]');
+    if (!legacy) return [];
     const seen = new Set();
-    return Array.from(nodes).filter((node) => {
+    return Array.from(legacy).filter((node) => {
       if (seen.has(node)) return false;
       seen.add(node);
       return true;
