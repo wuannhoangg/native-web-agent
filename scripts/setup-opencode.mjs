@@ -35,9 +35,8 @@ export function buildNativeWebAgentOpenCodePatch({
     },
     mcpKey: 'native-web-agent',
     mcpConfig: {
-      type: 'stdio',
-      command: 'node',
-      args: [entryPath]
+      type: 'local',
+      command: ['node', entryPath]
     }
   };
 }

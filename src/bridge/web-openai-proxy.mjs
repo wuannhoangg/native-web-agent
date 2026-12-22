@@ -37,11 +37,12 @@ export function extractAnthropicSystemAndMessages(body = {}) {
 
 function compactSystemTextForWeb(text) {
   let out = String(text || '');
-  // Compact huge OpenCode <available_skills> XML blocks (~35KB) into a 1-line ID list so web textareas never choke
+  // Compact huge OpenCode <available_skills> and <mcp_instructions> XML blocks so web textareas stay fast and crisp
   out = out.replace(/<available_skills>[\s\S]*?<\/available_skills>/gi, (block) => {
     const ids = [...block.matchAll(/<id>([^<]+)<\/id>/gi)].map(m => m[1].trim()).filter(Boolean);
     return ids.length ? `<available_skills>${ids.join(', ')}</available_skills>` : '';
   });
+  out = out.replace(/<mcp_instructions>[\s\S]*?<\/mcp_instructions>/gi, '<mcp_instructions>(MCP tools available via host harness)</mcp_instructions>');
   return out;
 }
 
@@ -76,22 +77,20 @@ export function formatOpenAiTurnForWeb(input = {}) {
   })).filter(t => t.name);
   if (!normalizedTools.length) return transcript;
   const projected = provider === 'chatgpt' ? projectToolsForChatGpt(normalizedTools) : normalizedTools;
-  const domTools = provider === 'deepseek' ? projectToolsForDeepSeekDom(projected) : projected;
-  const toolDefinitions = domTools.map(tool => ({
+  // Preserve caller's actual OpenCode/Claude tool names (read, edit, write, shell, etc.) instead of overwriting with GLB's 5 DOM tool names
+  const toolDefinitions = projected.slice(0, 16).map(tool => ({
     name: tool.name,
-    description: String(tool.description || '').slice(0, 180),
+    description: String(tool.description || '').slice(0, 160),
     parameters: tool.inputSchema || tool.parameters || { type: 'object', properties: {} }
   }));
-  const protocol = provider === 'deepseek'
-    ? buildDomToolSystemPrompt({ provider: 'deepseek', workspace: input.workspace || 'active', tools: domTools })
-    : [
-        'Invoke local tools only with strict fenced JSON blocks:',
-        '```nwa_tool_call',
-        '{"id":"call_1","tool":"tool_name","arguments":{}}',
-        '```',
-        'Tool results arrive as:',
-        '[NWA_TOOL_RESULT id="call_1" tool="tool_name" ok=true]...[/NWA_TOOL_RESULT]'
-      ].join('\n');
+  const protocol = [
+    'Invoke local tools only with strict fenced JSON blocks when a tool is needed (otherwise answer normally):',
+    '```nwa_tool_call',
+    '{"id":"call_1","tool":"tool_name","arguments":{}}',
+    '```',
+    'Tool results arrive as:',
+    '[NWA_TOOL_RESULT id="call_1" tool="tool_name" ok=true]...[/NWA_TOOL_RESULT]'
+  ].join('\n');
   return `${protocol}\n\nLOCAL_TOOL_SCHEMAS\n${jsonText(toolDefinitions)}\n\nTURN\n${transcript}`;
 }
 

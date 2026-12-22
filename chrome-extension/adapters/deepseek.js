@@ -42,19 +42,14 @@
 
   function getResponseContainers(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const candidates = doc.querySelectorAll('.ds-markdown, [class*="ds-message"], [class*="chat-message"], [class*="assistant-message"], [class*="message"]');
-    const seen = new Set();
-    return Array.from(candidates).filter((node) => {
-      if (seen.has(node) || node.querySelector?.('.ds-think-content')) {
-        if (node.querySelector?.('.ds-think-content')) return false;
-      }
-      const className = String(node.className || '');
-      const role = node.getAttribute?.('data-role') || node.getAttribute?.('data-message-role') || '';
-      if (/user/i.test(className) || /user/i.test(role)) return false;
-      if (/think|reason/i.test(className) && !/markdown/i.test(className)) return false;
-      seen.add(node);
+    // DeepSeek renders assistant answers inside .ds-markdown (user messages do NOT use .ds-markdown).
+    const markdownNodes = Array.from(doc.querySelectorAll('.ds-markdown')).filter((node) => {
+      if (node.closest?.('.ds-think-content, [class*="think-content" i], [class*="reasoning" i], .think-wrapper')) return false;
       return !!(node.textContent || '').trim();
     });
+    if (markdownNodes.length > 0) return markdownNodes;
+    const fallback = doc.querySelectorAll('[class*="assistant-message"], [data-role="assistant"], [data-message-role="assistant"]');
+    return Array.from(fallback).filter((node) => !!(node.textContent || '').trim());
   }
 
   function isGenerating(doc) {

@@ -32,9 +32,8 @@
   },
   "mcp": {
     "native-web-agent": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["C:/Users/admin/native-web-agent/acp-entry.mjs"]
+      "type": "local",
+      "command": ["node", "C:/Users/admin/native-web-agent/acp-entry.mjs"]
     }
   }
 }
