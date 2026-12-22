@@ -35,22 +35,51 @@ export function extractAnthropicSystemAndMessages(body = {}) {
   return { system, messages };
 }
 
+function compactSystemTextForWeb(text) {
+  let out = String(text || '');
+  // Compact huge OpenCode <available_skills> XML blocks (~35KB) into a 1-line ID list so web textareas never choke
+  out = out.replace(/<available_skills>[\s\S]*?<\/available_skills>/gi, (block) => {
+    const ids = [...block.matchAll(/<id>([^<]+)<\/id>/gi)].map(m => m[1].trim()).filter(Boolean);
+    return ids.length ? `<available_skills>${ids.join(', ')}</available_skills>` : '';
+  });
+  return out;
+}
+
+function tryHandleUtilityTitleRequest(messages = []) {
+  if (!Array.isArray(messages) || !messages.length) return null;
+  const sysText = messages.filter(m => m?.role === 'system').map(m => messageText(m.content)).join('\n');
+  if (!/You name conversations so the user can find them later/i.test(sysText)) return null;
+  const userText = messages.filter(m => m?.role === 'user').map(m => messageText(m.content)).join('\n');
+  const msgMatch = userText.match(/<message>\s*([\s\S]*?)\s*<\/message>/i);
+  const raw = (msgMatch ? msgMatch[1] : userText).replace(/\s+/g, ' ').trim();
+  if (!raw || /^(hi|hello|hey|alo|chào|test|ping)[!.?]*$/i.test(raw)) return 'Greeting';
+  const words = raw.split(/\s+/).slice(0, 5).join(' ').replace(/["'`.,!?:;]+$/g, '');
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'New coding session';
+}
+
 export function formatOpenAiTurnForWeb(input = {}) {
   const messages = Array.isArray(input.messages) ? input.messages : [];
   const tools = Array.isArray(input.tools) ? input.tools : [];
   const provider = input.provider || 'gemini';
   const deltaPrompt = typeof input.deltaPrompt === 'string' ? input.deltaPrompt : '';
-  const transcript = deltaPrompt || messages.map(message => {
+  const isContinuation = Boolean(input.isContinuation);
+  const transcript = compactSystemTextForWeb(deltaPrompt || messages.map(message => {
     const role = message.role || 'message';
     return `${role}: ${messageText(message.content)}`;
-  }).join('\n\n');
+  }).join('\n\n'));
 
-  if (!tools.length) return transcript;
-  const projected = provider === 'chatgpt' ? projectToolsForChatGpt(tools) : tools;
+  if (!tools.length || isContinuation) return transcript;
+  const normalizedTools = tools.map(tool => ({
+    name: tool?.name || tool?.function?.name || '',
+    description: String(tool?.description || tool?.function?.description || '').replace(/\s+/g, ' ').trim().slice(0, 180),
+    inputSchema: tool?.function?.parameters || tool?.inputSchema || tool?.input_schema || tool?.parameters || { type: 'object', properties: {} }
+  })).filter(t => t.name);
+  if (!normalizedTools.length) return transcript;
+  const projected = provider === 'chatgpt' ? projectToolsForChatGpt(normalizedTools) : normalizedTools;
   const domTools = provider === 'deepseek' ? projectToolsForDeepSeekDom(projected) : projected;
   const toolDefinitions = domTools.map(tool => ({
     name: tool.name,
-    description: tool.description,
+    description: String(tool.description || '').slice(0, 180),
     parameters: tool.inputSchema || tool.parameters || { type: 'object', properties: {} }
   }));
   const protocol = provider === 'deepseek'
@@ -139,15 +168,38 @@ export function createWebOpenAiProxy({ broker, logger = console }) {
       if (req.method === 'POST' && pathname === '/v1/chat/completions') {
         const body = await readJson(req);
         const spec = broker.resolveModelSpec(body.model);
+        const fastTitle = tryHandleUtilityTitleRequest(body.messages);
+        if (fastTitle !== null) {
+          const now = Math.floor(Date.now() / 1000);
+          if (body.stream) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: { role: 'assistant', content: fastTitle }, finish_reason: null }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: `chatcmpl-${now}`, object: 'chat.completion.chunk', created: now, model: spec.modelId, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            return res.end();
+          }
+          return sendJson(res, 200, {
+            id: `chatcmpl-${now}`,
+            object: 'chat.completion',
+            created: now,
+            model: spec.modelId,
+            choices: [{ index: 0, message: { role: 'assistant', content: fastTitle }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+          });
+        }
         let prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active' });
         if (broker.computeDeltaPrompt) {
-          prompt = broker.computeDeltaPrompt({
+          const deltaText = broker.computeDeltaPrompt({
             sessionKey: body.user || 'openai-default',
             messages: body.messages,
             tools: body.tools,
             provider: spec.provider
           });
-          prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active', deltaPrompt: prompt });
+          const isContinuation = !String(deltaText || '').startsWith('[NWA_WEB_SESSION ');
+          prompt = formatOpenAiTurnForWeb({ messages: body.messages, tools: body.tools, provider: spec.provider, workspace: body.user || 'active', deltaPrompt: deltaText, isContinuation });
         }
 
         let chunks = [];

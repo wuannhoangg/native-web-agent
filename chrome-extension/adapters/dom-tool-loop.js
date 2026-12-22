@@ -314,7 +314,13 @@
       return;
     }
     currentAdapter.insertPromptText(editor, job.prompt || '');
-    currentAdapter.submitComposer(document, editor);
+    // Give React/ProseMirror/Quill a brief tick to enable the Send button after input insertion
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    let submitted = currentAdapter.submitComposer(document, editor);
+    if (!submitted) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      submitted = currentAdapter.submitComposer(document, editor);
+    }
     let stableSince = Date.now();
     let previousText = '';
     let previousReasoningText = '';
